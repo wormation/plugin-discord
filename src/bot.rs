@@ -1,0 +1,520 @@
+use super::{BASE, NodeResult, Source, host, output, valid_id};
+use chrono::Duration;
+use http::Method;
+use serde_json::{Value, json};
+use url::Url;
+const INVALID: &str = "malformed Discord response";
+
+// Validate static fields once before any writes. Per-item expressions are
+// evaluated only for the selected operation, with the original input index.
+pub fn validate(cfg: &Value, total: u32) -> Result<bool, String> {
+    let r = build(cfg, None)?;
+    if r.wait.is_some() && total != 1 {
+        return Err("Discord wait requires exactly one input".into());
+    }
+    Ok(r.wait.is_some())
+}
+
+fn prompt(mut r: Request) -> Result<host::HttpRequest, String> {
+    let modal = r.wait.ok_or("expected Discord wait")?;
+    let button = |action: &str, label: &str| json!({"type":2,"style":1,"label":label,"custom_id":{"$response":action}});
+    let buttons = if modal {
+        vec![button("open", "Respond")]
+    } else {
+        vec![button("yes", "Yes"), button("no", "No")]
+    };
+    r.body["components"] = json!([{"type":1,"components":buttons}]);
+    Ok(super::request(r.url.as_str(), r.body))
+}
+
+pub fn wait(cfg: &Value, source: Source) -> Result<NodeResult, String> {
+    let req = prompt(build(cfg, Some(&source))?)?;
+    let reply = host::http_fetch(&req).map_err(|e| format!("Discord wait: {e}"))?;
+    if reply.status != 200 {
+        return Err(INVALID.into());
+    }
+    let data: Value = serde_json::from_slice(&reply.body).map_err(|_| INVALID)?;
+    if let Some(time) = data["until"].as_str() {
+        chrono::DateTime::parse_from_rfc3339(time).map_err(|_| INVALID)?;
+        return Ok(NodeResult::Suspend(time.into()));
+    }
+    if !data["item"].is_object() {
+        return Err(INVALID.into());
+    }
+    Ok(NodeResult::Output(vec![output(
+        data["item"].to_string(),
+        source,
+    )]))
+}
+
+fn operation(resource: &str) -> Result<(&'static str, &'static str), String> {
+    match resource {
+        "channel" => Ok(("channelOperation", "get")),
+        "member" => Ok(("memberOperation", "list")),
+        "message" => Ok(("operation", "send")),
+        _ => Err("select a Discord resource".into()),
+    }
+}
+
+pub fn execute(cfg: &Value, source: &Source) -> Result<String, String> {
+    let (key, default) = operation(cfg["resource"].as_str().unwrap_or("message"))?;
+    let op = cfg[key].as_str().unwrap_or(default);
+    build(cfg, Some(source))
+        .and_then(|r| dispatch(&r))
+        .map(|v| v.to_string())
+        .map_err(|e| format!("Discord {op}: {e}"))
+}
+
+struct Request {
+    resource: String,
+    op: String,
+    method: Method,
+    url: Url,
+    body: Value,
+    reason: String,
+    ids: Value,
+    limit: usize,
+    wait: Option<bool>,
+}
+
+fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
+    let setting = |key: &str, default: &str| {
+        cfg.get(key).map_or_else(
+            || Ok(default.to_owned()),
+            |v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("invalid {key}"))
+            },
+        )
+    };
+    let text = |key: &str, max: usize, required: bool| -> Result<String, String> {
+        let raw = setting(key, "")?;
+        let s = if raw.contains("{{") {
+            let Some(source) = source else {
+                return Ok("1".into());
+            };
+            match super::render(key, source) {
+                Ok(Value::String(s)) => s,
+                _ => return Err(format!("expected text for {key}")),
+            }
+        } else {
+            raw
+        };
+        if (required && s.trim().is_empty()) || s.encode_utf16().count() > max {
+            return Err(format!("invalid {key} (maximum {max} characters)"));
+        }
+        Ok(s)
+    };
+    let number = |key: &str, default: i64, min: i64, max: i64| {
+        cfg.get(key)
+            .map_or(Some(default), Value::as_i64)
+            .filter(|n| (min..=max).contains(n))
+            .ok_or_else(|| format!("{key} must be {min}–{max}"))
+    };
+    let id = |key: &str, required: bool| -> Result<String, String> {
+        let s = text(key, 20, required)?;
+        if valid_id(&s) || (!required && s.is_empty()) {
+            Ok(s)
+        } else {
+            Err(format!("invalid Discord {key}"))
+        }
+    };
+    let mut url = Url::parse(BASE).unwrap();
+
+    let resource = setting("resource", "message")?;
+    let (key, default) = operation(&resource)?;
+    let op = setting(key, default)?;
+    let mut ids = json!({});
+    let mut target = |key: &str| -> Result<String, String> {
+        let v = id(key, true)?;
+        ids[key] = json!(v);
+        Ok(v)
+    };
+    let mut body = json!({});
+    let mut limit = 0;
+    let mut wait = None;
+    let mut audit = false;
+    let (method, path) = match resource.as_str() {
+        "channel" => {
+            let create = op == "create";
+            let path = if create || op == "list" {
+                format!("guilds/{}/channels", target("serverId")?)
+            } else {
+                format!("channels/{}", target("channelId")?)
+            };
+            let method = match op.as_str() {
+                "get" | "list" => Method::GET,
+                "delete" => {
+                    audit = true;
+                    Method::DELETE
+                }
+                "create" | "update" => {
+                    audit = true;
+                    let name = text("name", 100, create)?;
+                    if !name.trim().is_empty() {
+                        body["name"] = json!(name)
+                    }
+                    let kind = if create {
+                        match setting("channelType", "text")?.as_str() {
+                            "text" => 0,
+                            "voice" => 2,
+                            "category" => 4,
+                            _ => return Err("invalid channel type".into()),
+                        }
+                    } else {
+                        0
+                    };
+                    if create {
+                        body["type"] = json!(kind)
+                    }
+                    if kind != 4 {
+                        let parent = id("parentId", false)?;
+                        if !parent.is_empty() {
+                            body["parent_id"] = json!(parent)
+                        } else if !create && cfg["detach"] == true {
+                            body["parent_id"] = Value::Null
+                        }
+                    }
+                    if kind == 0 {
+                        let topic = text("topic", 1024, false)?;
+                        if !topic.is_empty() || (!create && cfg["clearTopic"] == true) {
+                            body["topic"] = json!(topic)
+                        }
+                    }
+                    if body == json!({}) {
+                        return Err("provide a channel change".into());
+                    }
+                    if create { Method::POST } else { Method::PATCH }
+                }
+                _ => return Err("invalid channel operation".into()),
+            };
+            (method, path)
+        }
+        "message" => {
+            let mut path = format!("channels/{}/messages", target("channelId")?);
+            let method = match op.as_str() {
+                "send" | "wait" => {
+                    body = json!({"content":text("content",2000,true)?,"allowed_mentions":{"parse":[],"replied_user":false}});
+                    if op == "wait" {
+                        target("responderId")?;
+                        let modal = match setting("mode", "choice")?.as_str() {
+                            "choice" => false,
+                            "text" => true,
+                            _ => return Err("invalid response mode".into()),
+                        };
+                        number("minutes", 1440, 1, 10080)?;
+                        wait = Some(modal);
+                    } else {
+                        let reply = id("replyId", false)?;
+                        if !reply.is_empty() {
+                            body["message_reference"] = json!({"message_id":reply})
+                        }
+                    }
+                    Method::POST
+                }
+                "list" => Method::GET,
+                "get" | "delete" | "react" => {
+                    path.push_str(&format!("/{}", target("messageId")?));
+                    match op.as_str() {
+                        "get" => Method::GET,
+                        "delete" => {
+                            audit = true;
+                            Method::DELETE
+                        }
+                        // Only a rendered item has an emoji to validate and encode.
+                        "react"
+                            if source.is_none()
+                                && cfg["emoji"].as_str().is_some_and(|s| s.contains("{{")) =>
+                        {
+                            Method::PUT
+                        }
+                        _ => {
+                            let emoji = text("emoji", 80, true)?;
+                            let custom = emoji.split_once(':').is_some_and(|(name, n)| {
+                                valid_id(n)
+                                    && (2..=32).contains(&name.len())
+                                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                            });
+                            if !custom && emojis::get(&emoji).is_none() {
+                                return Err("enter one Unicode emoji or name:id".into());
+                            }
+                            const SEGMENT: &percent_encoding::AsciiSet =
+                                &percent_encoding::NON_ALPHANUMERIC.remove(b'_');
+                            let encoded = percent_encoding::utf8_percent_encode(&emoji, SEGMENT);
+                            path.push_str(&format!("/reactions/{encoded}/@me"));
+                            Method::PUT
+                        }
+                    }
+                }
+                _ => return Err("invalid message operation".into()),
+            };
+            (method, path)
+        }
+        _ => {
+            let server = target("serverId")?;
+            if op == "list" {
+                (Method::GET, format!("guilds/{server}/members"))
+            } else {
+                audit = true;
+                let user = target("userId")?;
+                let member = format!("guilds/{server}/members/{user}");
+                match op.as_str() {
+                    "ban" | "unban" => {
+                        if op == "ban" {
+                            body["delete_message_seconds"] =
+                                json!(number("deleteSeconds", 0, 0, 604800)?)
+                        }
+                        (
+                            if op == "ban" {
+                                Method::PUT
+                            } else {
+                                Method::DELETE
+                            },
+                            format!("guilds/{server}/bans/{user}"),
+                        )
+                    }
+                    "kick" => (Method::DELETE, member),
+                    "addRole" | "removeRole" => (
+                        if op == "addRole" {
+                            Method::PUT
+                        } else {
+                            Method::DELETE
+                        },
+                        format!("{member}/roles/{}", target("roleId")?),
+                    ),
+                    "timeout" => {
+                        body["communication_disabled_until"] =
+                            match setting("timeoutMode", "set")?.as_str() {
+                                "clear" => Value::Null,
+                                "set" => {
+                                    json!(
+                                        chrono::DateTime::from_timestamp_millis(
+                                            if source.is_some() { host::now_ms()? } else { 0 }
+                                        )
+                                        .ok_or("invalid clock")?
+                                            + Duration::seconds(number("seconds", 60, 1, 2419200)?)
+                                    )
+                                }
+                                _ => return Err("invalid timeout mode".into()),
+                            };
+                        (Method::PATCH, member)
+                    }
+                    _ => return Err("invalid member operation".into()),
+                }
+            }
+        }
+    };
+    url.set_path(&format!("/api/v10/{path}"));
+    if op == "list" && resource != "channel" {
+        limit = number("limit", 25, 1, 100)? as usize;
+        let key = if resource == "member" {
+            "after"
+        } else {
+            "before"
+        };
+        let cursor = id(key, false)?;
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        if !cursor.is_empty() {
+            url.query_pairs_mut().append_pair(key, &cursor);
+        }
+    }
+    let reason = if audit {
+        text("reason", 512, false)?
+    } else {
+        String::new()
+    };
+    Ok(Request {
+        resource,
+        op,
+        method,
+        url,
+        body,
+        reason,
+        ids,
+        limit,
+        wait,
+    })
+}
+
+fn snowflake(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|s| valid_id(s))
+        .ok_or_else(|| INVALID.into())
+}
+
+impl Request {
+    fn response_id<'a>(&self, row: &'a Value) -> Result<&'a str, String> {
+        match self.resource.as_str() {
+            "message" => {
+                if !row["content"].is_string() || row["channel_id"] != self.ids["channelId"] {
+                    return Err(INVALID.into());
+                }
+                snowflake(&row["id"])
+            }
+            "member" => snowflake(&row["user"]["id"]),
+            "channel" => snowflake(&row["id"]),
+            _ => Err(INVALID.into()),
+        }
+    }
+}
+
+fn dispatch(r: &Request) -> Result<Value, String> {
+    if r.wait.is_some() {
+        return Err("Discord wait requires host-managed signed interactions".into());
+    }
+    let mut req = super::request(r.url.as_str(), r.body.clone());
+    req.method = r.method.to_string();
+    if !r.reason.is_empty() {
+        req.headers.push((
+            "X-Audit-Log-Reason".into(),
+            percent_encoding::utf8_percent_encode(&r.reason, percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        ));
+    }
+    response(r, host::http_fetch(&req)?)
+}
+
+fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
+    let status = reply.status;
+    let success = (200..300).contains(&status);
+    let result: Value = match serde_json::from_slice(&reply.body) {
+        Ok(v) => v,
+        Err(_) if !success || (status == 204 && reply.body.is_empty()) => Value::Null,
+        Err(_) => return Err("response is not valid JSON".into()),
+    };
+    if !success {
+        let mut message = match status {
+            403 => "missing permission",
+            404 => "object not found",
+            429 => "rate limited",
+            _ => "request rejected",
+        }
+        .to_owned();
+        if let Some(code) = result["code"].as_u64() {
+            message.push_str(&format!(" (code {code})"))
+        }
+        if status == 429
+            && let Some(s) = result["retry_after"]
+                .as_f64()
+                .filter(|s| s.is_finite() && *s >= 0.)
+        {
+            message.push_str(&format!("; retry after {s} seconds"))
+        }
+        return Err(format!("HTTP {status}: {message}"));
+    }
+    let member = r.resource == "member";
+    let message = r.resource == "message";
+    if matches!(
+        r.op.as_str(),
+        "react" | "kick" | "ban" | "unban" | "addRole" | "removeRole"
+    ) || (message && r.op == "delete")
+    {
+        if status != 204 {
+            return Err(INVALID.into());
+        }
+        let mut receipt = r.ids.clone();
+        receipt["ok"] = json!(true);
+        receipt["operation"] = json!(r.op);
+        return Ok(receipt);
+    }
+    if r.op == "list" {
+        let rows = result.as_array().ok_or(INVALID)?;
+        if r.limit > 0 && rows.len() > r.limit {
+            return Err(INVALID.into());
+        }
+        let mut next = None;
+        for row in rows {
+            let id = r.response_id(row)?;
+            if member || next.is_none_or(|v: &str| (v.len(), v) > (id.len(), id)) {
+                next = Some(id)
+            }
+        }
+        if rows.len() != r.limit {
+            next = None
+        }
+        return Ok(if member {
+            json!({"members":rows,"nextAfter":next})
+        } else if message {
+            json!({"messages":rows,"nextBefore":next})
+        } else {
+            json!({"channels":rows})
+        });
+    }
+    let actual = r.response_id(&result)?;
+    let expected = if member {
+        "userId"
+    } else if message {
+        "messageId"
+    } else {
+        "channelId"
+    };
+    if r.ids[expected].as_str().is_some_and(|s| s != actual) {
+        return Err(INVALID.into());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reactions_encode_one_segment() {
+        let config = |emoji: &str| json!({"channelId":"2","messageId":"3","operation":"react","emoji":emoji});
+        for (emoji, encoded) in [
+            ("👍", "%F0%9F%91%8D"),
+            ("dev_ok:42", "dev_ok%3A42"),
+            ("👩‍💻", "%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB"),
+        ] {
+            let r = build(&config(emoji), None).unwrap();
+            assert_eq!(
+                r.url.path(),
+                format!("/api/v10/channels/2/messages/3/reactions/{encoded}/@me")
+            );
+        }
+        for emoji in ["a/b:42", "👍👍", "name:0", "a:1", "ok"] {
+            assert!(build(&config(emoji), None).is_err());
+        }
+    }
+
+    #[test]
+    fn wait_has_only_unbound_actions() {
+        for (mode, actions) in [("choice", vec!["yes", "no"]), ("text", vec!["open"])] {
+            let cfg = json!({"operation":"wait","channelId":"2","responderId":"4","mode":mode,"content":"Answer?"});
+            assert!(validate(&cfg, 2).is_err());
+            let req = prompt(build(&cfg, None).unwrap()).unwrap();
+            let body: Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
+            assert_eq!(
+                body["allowed_mentions"],
+                json!({"parse":[],"replied_user":false})
+            );
+            assert!(body.get("nonce").is_none());
+            let buttons = body["components"][0]["components"].as_array().unwrap();
+            assert_eq!(buttons.len(), actions.len());
+            for (button, action) in buttons.iter().zip(actions) {
+                assert_eq!(button["custom_id"], json!({"$response":action}));
+            }
+        }
+    }
+
+    #[test]
+    fn checks_response_identity_and_cursor() {
+        let reply = |v: Value| host::HttpResponse {
+            status: 200,
+            body: v.to_string().into_bytes(),
+            headers: vec![],
+        };
+        let r = build(&json!({"operation":"list","channelId":"2","limit":2}), None).unwrap();
+        let row = |id: &str| json!({"id":id,"channel_id":"2","content":""});
+        assert_eq!(
+            response(&r, reply(json!([row("9"), row("10")]))).unwrap()["nextBefore"],
+            "9"
+        );
+        assert!(response(&r, reply(json!([row("9")]))).unwrap()["nextBefore"].is_null());
+        assert!(response(&r, reply(json!([{"id":"4","channel_id":"3","content":""}]))).is_err());
+        assert!(response(&r, reply(json!([row("01")]))).is_err());
+    }
+}

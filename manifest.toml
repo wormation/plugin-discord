@@ -1,0 +1,54 @@
+id = "discord"
+version = "0.1.0"
+kinds = ["discord.bot", "discord.webhook", "discord.approval"]
+hosts = ["discord.com"]
+icon = "brand:discord"
+protocol = "0.3.0"
+
+[execution."discord.bot"]
+automatic_retry = false
+requires = ["expressions", "clock", "http", "signed-response"]
+
+[execution."discord.webhook"]
+automatic_retry = false
+requires = ["expressions", "batch", "http"]
+
+[execution."discord.approval"]
+automatic_retry = false
+requires = ["expressions", "approval"]
+
+[[credential_types]]
+id = "bot"
+label = "Discord Bot"
+origin = "https://discord.com"
+fields = [{ name = "value", label = "Authorization (Bot <token>)", secret = true }]
+auth = { kind = "header", name = "Authorization", value = "value" }
+
+[[credential_types]]
+id = "webhook"
+label = "Discord Webhook"
+origin = "https://discord.com"
+fields = [{ name = "url", label = "Webhook URL", secret = true }]
+auth = { kind = "webhook", paths = ["/api/webhooks", "/api/v10/webhooks"], query = "wait=true", url = "url" }
+
+[[credential_types]]
+id = "approval"
+label = "Discord Approval Bot"
+origin = "https://discord.com"
+fields = [{ name = "value", label = "Authorization (Bot <token>)", secret = true }]
+auth = { kind = "approval", path = "/api/v10/channels/{channelId}/messages", value = "value" }
+
+[[credential_bindings]]
+type = "bot"
+kinds = ["discord.bot"]
+required = true
+
+[[credential_bindings]]
+type = "webhook"
+kinds = ["discord.webhook"]
+required = true
+
+[[credential_bindings]]
+type = "approval"
+kinds = ["discord.approval"]
+required = true
