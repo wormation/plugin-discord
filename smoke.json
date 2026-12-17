@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "ad4ca63c-03a6-42fb-8378-c4c16b226ea1",
+      "name": "Discord · send webhook",
+      "credentials": [
+        {
+          "type": "plugin:3dc01ea0d98ecd959761ca5dbcfd9c72e6a7b41331b602712ba3ef9b94cac2b9",
+          "name": "Discord smoke webhook"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "node-smoke-test"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "send"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "send",
+            "type": "tenantpkg.discord.discord.webhook@0.1.0:2c8f5d8a0bff9d914457acd99edae73256c3cf1d37e0a71b7c03e42c2f61fdd8",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "message": "Hello from Wormation!",
+              "credential": "rustmation:credential:0"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
