@@ -1,6 +1,6 @@
 # Discord for Wormation
 
-Install the `discord` v1.0.0 tenant package with Wormation server and workers
+Install the `discord` v1.1.0 tenant package with Wormation server and workers
 v0.36.0 or later supporting credential header prefixes, protocol 0.3 and
 `signed-response`. Upgrade all replicas and
 activate protocol 0.3 before installation. Verify the release checksum and
@@ -85,6 +85,15 @@ Reaction users use `after`. Member search uses `queryText`.
 ### Resource configuration
 
 Use **Copy ID** in Discord Developer Mode or map list results into ID fields.
+For a local channel browser, run `uv run gateway/pick.py --browser channel`.
+Enter the raw bot token at the hidden prompt (or set `DISCORD_TOKEN`), then
+open the printed loopback URL on the same machine. Keep that URL private:
+it grants access to the bot's server and channel lists until you press Ctrl+C.
+Choose a server, filter by name, category, type or ID, select a channel and
+use **Copy ID**. Paste into the node's **Channel ID** text field. The helper
+lists server channels, including categories, but excludes threads and DMs.
+Listing a channel does not guarantee permission to post there.
+
 For interactive discovery outside the editor run `uv run gateway/pick.py channel role`
 with the raw bot token at the hidden prompt. Select a server and then its
 channels and roles. Add `member` only if you intend to list the entire server
@@ -160,11 +169,11 @@ endpoint at `https://<server>/discord/interactions`.
 ### Migration and verification
 
 Keep previous releases enabled for pinned workflows and pending runs. Activate
-v1.0.0 separately, approve only needed capabilities, rebind compatible
+v1.1.0 separately, approve only needed capabilities, rebind compatible
 credentials and test a draft before publishing. The three node kinds,
 credential formats and grants are unchanged from v0.2.0.
 
-**Upgrading from v0.1.0:** Activate v1.0.0 and approve its Discord Bot credential.
+**Upgrading from v0.1.0:** Activate v1.1.0 and approve its Discord Bot credential.
 Create a new credential with the raw token, test it, and select it on the
 upgraded node in a draft. The old credential stores a full header and cannot
 be reused. Webhook and Approval Bot formats are unchanged. Keep v0.1.0
@@ -185,9 +194,9 @@ cargo test --locked
 sh build.sh
 core=../../wormation
 "$core/target/debug/wormation-server" plugin pack --manifest manifest.toml \
-  --component plugin.wasm --output target/discord-1.0.0.wormation-plugin
+  --component plugin.wasm --output target/discord-1.1.0.wormation-plugin
 python3 verify_v1.py --wormation "$core"
-python3 parity.py --wormation "$core" --bundle target/discord-1.0.0.wormation-plugin
+python3 parity.py --wormation "$core" --bundle target/discord-1.1.0.wormation-plugin
 uv run --with discord.py==2.7.1 python -m unittest discover gateway
 ```
 

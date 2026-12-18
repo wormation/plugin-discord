@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Discord channel browser</title>
+<style>
+  body { margin: 0; background: #22232a; color: #f5f6fa; font: 1rem/1.5 system-ui, sans-serif; color-scheme: dark }
+  main { max-width: 38rem; margin: 8vh auto; padding: 1.25rem }
+  h1 { font-size: 1.65rem; margin: 0 }
+  h1::before { content: "# "; color: #a7afff }
+  p { color: #c8cbd8; margin: .4rem 0 }
+  label { display: block; margin: 1.4rem 0 .4rem; font-weight: 600 }
+  input, select, button { box-sizing: border-box; font: inherit; background: #16171d; border: 1px solid #676b7c; border-radius: .4rem; padding: .65rem; width: 100% }
+  option { padding: .4rem }
+  :focus-visible { outline: 3px solid #a7afff; outline-offset: 2px }
+  div { display: flex; flex-wrap: wrap; gap: .6rem }
+  #id { flex: 1 1 14rem; font-family: ui-monospace, monospace }
+  button { width: auto; background: #505bd5; border-color: transparent; padding-inline: 1rem; color: white; cursor: pointer }
+  button:disabled { opacity: .55; cursor: default }
+</style>
+<main>
+  <h1>Discord channel browser</h1>
+  <p>Choose a channel, then paste its ID into Wormation.</p>
+  <label for="server">Server</label>
+  <select id="server" disabled><option value="">Choose a server…</option></select>
+  <label for="filter">Find a channel</label>
+  <input id="filter" type="search" placeholder="Name, category, type or ID" disabled>
+  <label for="channels">Channels</label>
+  <select id="channels" size="8" disabled></select>
+  <label for="id">Channel ID</label>
+  <div>
+    <input id="id" inputmode="numeric" placeholder="Select above or enter an ID">
+    <button id="copy" disabled>Copy ID</button>
+  </div>
+  <p role="status">Loading servers…</p>
+</main>
+<script>
+  const server = document.querySelector('#server')
+  const filter = document.querySelector('#filter')
+  const channels = document.querySelector('#channels')
+  const id = document.querySelector('#id')
+  const copy = document.querySelector('#copy')
+  const notice = document.querySelector('[role=status]')
+  let rows = []
+  let request = 0
+
+  async function load(path) {
+    const response = await fetch(path)
+    if (!response.ok) throw new Error()
+    return Object.entries(await response.json())
+  }
+
+  function update(value) {
+    id.value = value
+    copy.disabled = !/^[1-9]\d{0,19}$/.test(value) || BigInt(value) > 18446744073709551615n
+    notice.textContent = value && copy.disabled ? 'Enter a numeric Discord ID.' : ''
+  }
+
+  function render() {
+    const query = filter.value.trim().toLowerCase()
+    const matches = rows.filter(([key, name]) => key.includes(query) || name.toLowerCase().includes(query))
+    channels.replaceChildren(...matches.map(([key, name]) => new Option(`${name} · ${key}`, key)))
+    channels.disabled = !matches.length
+    channels.selectedIndex = -1
+    update(id.value)
+    if (!matches.length) notice.textContent = rows.length ? 'No matches. Try another search.' : 'No channels found.'
+  }
+
+  server.onchange = async () => {
+    const current = ++request
+    filter.value = ''
+    filter.disabled = channels.disabled = true
+    channels.replaceChildren()
+    update('')
+    if (!server.value) return
+    notice.textContent = 'Loading channels…'
+    try {
+      const result = await load(`channels/${server.value}`)
+      if (current !== request) return
+      rows = result
+      filter.disabled = !rows.length
+      render()
+    } catch {
+      if (current === request) notice.textContent = 'Could not load channels. Check bot access and reselect the server.'
+    }
+  }
+  filter.oninput = () => {
+    update('')
+    render()
+  }
+  channels.onchange = () => update(channels.value)
+  id.oninput = () => {
+    channels.selectedIndex = -1
+    update(id.value)
+  }
+  copy.onclick = async () => {
+    id.select()
+    try {
+      await navigator.clipboard.writeText(id.value)
+      notice.textContent = 'Channel ID copied.'
+    } catch {
+      notice.textContent = 'Use your keyboard to copy the selected ID.'
+    }
+  }
+  load('servers').then(servers => {
+    for (const [key, name] of servers) server.add(new Option(`${name} · ${key}`, key))
+    server.disabled = !servers.length
+    notice.textContent = servers.length ? '' : 'The bot belongs to no servers.'
+  }).catch(() => { notice.textContent = 'Check that the helper is running and reload this page.' })
+</script>
+</html>

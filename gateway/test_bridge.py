@@ -1,7 +1,9 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from pick import pick
+from aiohttp.test_utils import TestClient, TestServer
+from discord import ChannelType
+from pick import channel_app, pick
 
 from bridge import Bridge
 
@@ -17,6 +19,19 @@ def interaction(user=3):
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_channel_browser(self):
+        category = SimpleNamespace(id=2, name="Support", type=ChannelType.category, category_id=None)
+        channel = SimpleNamespace(id=1234567890123456789, name="general", type=ChannelType.text,
+                                  category_id=2)
+        guild = SimpleNamespace(id=1, name="Example", fetch_channels=AsyncMock(return_value=[channel, category]))
+        async with TestClient(TestServer(channel_app([guild], "/private/"))) as client:
+            self.assertEqual((await client.get("/servers")).status, 404)
+            self.assertEqual(await (await client.get("/private/servers")).json(), {"1": "Example"})
+            self.assertEqual((await client.get("/private/channels/3")).status, 404)
+            guild.fetch_channels.assert_not_called()
+            rows = await (await client.get("/private/channels/1")).json()
+            self.assertEqual(rows["1234567890123456789"], "Support / general (text)")
+
     async def test_server_picker(self):
         async def items(*rows, limit=None):
             for row in rows:

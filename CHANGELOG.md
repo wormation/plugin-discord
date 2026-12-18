@@ -1,5 +1,13 @@
 # Discord for Wormation
 
+## 1.1.0
+
+Run `uv run gateway/pick.py --browser channel` from the source archive to
+search Discord channels by server, category, name, type or ID. Copy the
+selected ID into Wormation's existing text field. The browser runs locally
+and requires a bot token. Existing v1.0.0 workflows can use the helper
+without upgrading the installed plugin.
+
 ## 1.0.0
 
 The Discord bot now supports 62 operations across 11 resources. Install
