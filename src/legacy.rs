@@ -24,6 +24,12 @@ fn request(
     render: impl Fn(&str) -> Result<Value, String>,
 ) -> Result<host::HttpRequest, String> {
     let mut url = Url::parse(BASE).unwrap();
+    if config["channel"].is_null() {
+        return Err(
+            "Legacy send requires Channel; disable Legacy send to use Channel ID and Content"
+                .into(),
+        );
+    }
     let channel = text(&render("channel")?);
     if matches!(channel.as_str(), "" | "." | "..") {
         return Err("invalid channel".into());

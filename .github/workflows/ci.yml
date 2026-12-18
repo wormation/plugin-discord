@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked
       - id: build
-        uses: wormation/plugin-release-action@c57507a5957c98ef72d241fcb96974a632a0ca3f # signed-response
+        uses: wormation/plugin-release-action@47d41b67f60903603389be6436890301449be51e # credential header prefixes
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: discord-candidate

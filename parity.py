@@ -353,7 +353,7 @@ def check(api, args):
         activate()
         old = native_bot(call)
         pairs = {
-            "bot": [(NATIVE["bot"], old), (kinds["bot"], credential(call, recipes["bot"], "Bot", value=TOKEN))],
+            "bot": [(NATIVE["bot"], old), (kinds["bot"], credential(call, recipes["bot"], "Bot", token=TOKEN[4:]))],
             "approval": [(NATIVE["approval"], old), (kinds["approval"], credential(
                 call, recipes["approval"], "Approval", value=TOKEN))],
             "webhook": [(NATIVE["webhook"], credential(call, "webhookUrl", "Native hook", url=HOOK)),

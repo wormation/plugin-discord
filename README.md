@@ -1,8 +1,8 @@
 # Discord for Wormation
 
-Install the `discord` tenant package with a Wormation server and workers newer
-than v0.33.0 supporting protocol 0.3 and `signed-response` (tested at
-`13652d7`). Upgrade all replicas and
+Install the `discord` v0.2.0 tenant package with Wormation server and workers
+v0.36.0 or later supporting credential header prefixes, protocol 0.3 and
+`signed-response`. Upgrade all replicas and
 activate protocol 0.3 before installation. Verify the release checksum and
 installation policy, approve `discord.com`, then approve only the credentials
 and operations needed by your flows. Each kind has a separate required picker.
@@ -18,9 +18,16 @@ On failure, check the channel before retrying; earlier messages may have arrived
 
 ### Discord (`discord.bot`)
 
-Invite a bot with just the channel and server permissions required. Save
-`Bot <token>` (including the prefix) in **Discord Bot**. Use decimal IDs as
-strings. The default action sends `content` to `channelId` without pings.
+Invite the bot with **View Channel** and **Send Messages** for the target text
+channel. In **Discord Bot**, paste the raw token from the Discord Developer
+Portal’s **Bot** page. Wormation adds `Bot ` automatically. Test the credential
+with **Test connection** (`GET /api/v10/users/@me`). This checks authentication
+without sending a message. Check channel permissions separately.
+
+Use decimal IDs as strings. Leave **Legacy send** off and supply `content`
+and `channelId` (the channel ID, not the server ID) to send without pings.
+For HTTP 401, check the token and remove any prefix. For HTTP 403, check
+the bot’s roles and channel permission overrides.
 
 | Resource | Operations |
 |---|---|
@@ -47,6 +54,12 @@ the Discord interaction public key on the server and the application interaction
 endpoint at `https://<server>/discord/interactions`.
 
 ### Migration and verification
+
+**Upgrading from v0.1.0:** Activate v0.2.0 and approve its Discord Bot credential.
+Create a new credential with the raw token, test it, and select it on the
+upgraded node in a draft. The old credential stores a full header and cannot
+be reused. Webhook and Approval Bot formats are unchanged. Keep v0.1.0
+enabled while any workflows or runs still reference it.
 
 Preview replacement on a draft, rebind credentials, review grants, then publish
 separately. Native v1 bot sends use `legacySend: true` and preserve `channel`,

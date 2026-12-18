@@ -1,5 +1,5 @@
 id = "discord"
-version = "0.1.0"
+version = "0.2.0"
 kinds = ["discord.bot", "discord.webhook", "discord.approval"]
 hosts = ["discord.com"]
 icon = "brand:discord"
@@ -21,8 +21,9 @@ requires = ["expressions", "approval"]
 id = "bot"
 label = "Discord Bot"
 origin = "https://discord.com"
-fields = [{ name = "value", label = "Authorization (Bot <token>)", secret = true }]
-auth = { kind = "header", name = "Authorization", value = "value" }
+fields = [{ name = "token", label = "Bot token", description = "Paste the token from the Bot page in the Discord Developer Portal without the Bot prefix.", secret = true }]
+auth = { kind = "header", name = "Authorization", value = "token", prefix = "Bot " }
+test_path = "/api/v10/users/@me"
 
 [[credential_types]]
 id = "webhook"

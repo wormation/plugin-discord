@@ -387,6 +387,7 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
     };
     if !success {
         let mut message = match status {
+            401 => "authentication failed; test the Discord Bot credential and enter the raw token without the Bot prefix",
             403 => "missing permission",
             404 => "object not found",
             429 => "rate limited",
@@ -460,6 +461,20 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unauthorized_points_to_raw_token_without_echoing_discord_details() {
+        let r = build(&json!({"operation":"list","channelId":"2"}), None).unwrap();
+        let reply = host::HttpResponse {
+            status: 401,
+            body: br#"{"code":0,"message":"sensitive details"}"#.to_vec(),
+            headers: vec![],
+        };
+        let error = response(&r, reply).unwrap_err();
+        assert!(error.starts_with("HTTP 401:"));
+        assert!(error.contains("without the Bot prefix"));
+        assert!(!error.contains("sensitive details"));
+    }
 
     #[test]
     fn reactions_encode_one_segment() {

@@ -6,4 +6,4 @@ permissions:
   contents: write
 jobs:
   release:
-    uses: wormation/plugin-release-action/.github/workflows/release.yml@c57507a5957c98ef72d241fcb96974a632a0ca3f # signed-response
+    uses: wormation/plugin-release-action/.github/workflows/release.yml@47d41b67f60903603389be6436890301449be51e # credential header prefixes
