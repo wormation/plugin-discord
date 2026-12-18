@@ -191,6 +191,10 @@ python3 parity.py --wormation "$core" --bundle target/discord-1.0.0.wormation-pl
 uv run --with discord.py==2.7.1 python -m unittest discover gateway
 ```
 
+The full parity fixture needs a version-aware `integration.check_second_version`
+in core. Older fixtures hard-code `0.1.0` and fail at the final upgrade check.
+`verify_v1.py` runs independently of that check.
+
 The fixture uses Docker, Node, Python `cryptography`, the core UI’s `buf`, the debug server and the
 isolated `mock_worker.py` build. It compares native and installed requests
 on loopback, including signed interactions. Pass `--bundle PATH --export-smoke

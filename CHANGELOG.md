@@ -1,0 +1,30 @@
+# Discord for Wormation
+
+## 1.0.0
+
+The Discord bot now supports 62 operations across 11 resources. Install
+`discord-1.0.0.wormation-plugin` on Wormation 0.36.0 or later with protocol
+0.3 enabled. The only approved API origin required by the plugin is
+`https://discord.com`.
+
+- Send embeds, small attachments, silent notifications and explicit user or
+  role mentions through the bot or a webhook. Override webhook names and avatars.
+- Edit and pin messages, manage reactions, publish announcements, send DMs
+  and create polls. Customize the labels on signed response buttons.
+- Manage roles, threads, forum posts, invites, emojis, channel permissions
+  and scheduled events. Look up servers, members and bans.
+- Split list results into workflow items and opt into operation metadata
+  and message links.
+- Use `gateway/pick.py` from the source distribution for interactive ID
+  selection. The Wormation editor accepts manual IDs and expressions.
+- Optionally run `gateway/bridge.py` from source with a separate Discord
+  application for Gateway events, slash commands, button choices and forms.
+  These start new webhook runs. Existing signed waits and approvals still use
+  Wormation’s interaction endpoint.
+
+**Upgrade:** keep older versions active until their pinned flows and outstanding
+runs are retired. Approve only the required credentials and grants, rebind a
+draft, run the disposable webhook smoke test and publish the draft separately.
+From 0.1.0, recreate the bot credential using the raw token. The approval
+credential still uses the full `Bot <token>` header. Automatic retries remain
+disabled. Check delivery before retrying an uncertain write.
