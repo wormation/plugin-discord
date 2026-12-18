@@ -1,14 +1,19 @@
+use super::message::{self, Input};
 use super::{BASE, NodeResult, Source, host, output, valid_id};
 use chrono::Duration;
 use http::Method;
 use serde_json::{Value, json};
 use url::Url;
+pub(super) mod resources;
 const INVALID: &str = "malformed Discord response";
 
 // Validate static fields once before any writes. Per-item expressions are
 // evaluated only for the selected operation, with the original input index.
 pub fn validate(cfg: &Value, total: u32) -> Result<bool, String> {
     let r = build(cfg, None)?;
+    if r.resource == "message" && r.op == "dm" && total > 8 {
+        return Err("Direct messages require two HTTP calls each; use at most eight inputs".into());
+    }
     if r.wait.is_some() && total != 1 {
         return Err("Discord wait requires exactly one input".into());
     }
@@ -19,9 +24,9 @@ fn prompt(mut r: Request) -> Result<host::HttpRequest, String> {
     let modal = r.wait.ok_or("expected Discord wait")?;
     let button = |action: &str, label: &str| json!({"type":2,"style":1,"label":label,"custom_id":{"$response":action}});
     let buttons = if modal {
-        vec![button("open", "Respond")]
+        vec![button("open", &r.labels[0])]
     } else {
-        vec![button("yes", "Yes"), button("no", "No")]
+        vec![button("yes", &r.labels[0]), button("no", &r.labels[1])]
     };
     r.body["components"] = json!([{"type":1,"components":buttons}]);
     Ok(super::request(r.url.as_str(), r.body))
@@ -52,7 +57,7 @@ fn operation(resource: &str) -> Result<(&'static str, &'static str), String> {
         "channel" => Ok(("channelOperation", "get")),
         "member" => Ok(("memberOperation", "list")),
         "message" => Ok(("operation", "send")),
-        _ => Err("select a Discord resource".into()),
+        _ => resources::operation(resource),
     }
 }
 
@@ -60,7 +65,53 @@ pub fn execute(cfg: &Value, source: &Source) -> Result<String, String> {
     let (key, default) = operation(cfg["resource"].as_str().unwrap_or("message"))?;
     let op = cfg[key].as_str().unwrap_or(default);
     build(cfg, Some(source))
-        .and_then(|r| dispatch(&r))
+        .and_then(|mut r| {
+            if r.op == "dm" && r.resource == "message" {
+                let req = super::request(
+                    &format!("{BASE}/api/v10/users/@me/channels"),
+                    json!({"recipient_id":r.ids["userId"]}),
+                );
+                let reply = host::http_fetch(&req)?;
+                if !(200..300).contains(&reply.status) {
+                    return Err(format!(
+                        "HTTP {}: cannot open direct message channel",
+                        reply.status
+                    ));
+                }
+                let channel: Value = serde_json::from_slice(&reply.body).map_err(|_| INVALID)?;
+                let id = snowflake(&channel["id"])?;
+                if channel["type"] != 1
+                    || !channel["recipients"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == 1 && a[0]["id"] == r.ids["userId"])
+                {
+                    return Err(INVALID.into());
+                }
+                r.ids["channelId"] = json!(id);
+                r.url.set_path(&format!("/api/v10/channels/{id}/messages"));
+            }
+            let mut out = dispatch(&r)?;
+            if cfg["includeMetadata"] == true {
+                let mut meta = json!({"resource":r.resource,"operation":r.op,"ids":r.ids});
+                if r.resource == "message"
+                    && let (Some(channel), Some(id)) =
+                        (out["channel_id"].as_str(), out["id"].as_str())
+                {
+                    let server = out["guild_id"]
+                        .as_str()
+                        .filter(|s| valid_id(s))
+                        .or(r.ids["linkServerId"].as_str())
+                        .unwrap_or("@me");
+                    if server != "@me" || r.op == "dm" {
+                        meta["messageUrl"] = json!(format!(
+                            "https://discord.com/channels/{server}/{channel}/{id}"
+                        ));
+                    }
+                }
+                out["_discord"] = meta;
+            }
+            Ok(out)
+        })
         .map(|v| v.to_string())
         .map_err(|e| format!("Discord {op}: {e}"))
 }
@@ -75,9 +126,14 @@ struct Request {
     ids: Value,
     limit: usize,
     wait: Option<bool>,
+    labels: [String; 2],
+    files: message::Files,
 }
 
 fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
+    let input = Input { cfg, source };
+    let mut labels = ["Yes".into(), "No".into()];
+    let mut files = Vec::new();
     let setting = |key: &str, default: &str| {
         cfg.get(key).map_or_else(
             || Ok(default.to_owned()),
@@ -136,6 +192,24 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
     let mut wait = None;
     let mut audit = false;
     let (method, path) = match resource.as_str() {
+        "channel" if matches!(op.as_str(), "setPermission" | "deletePermission") => {
+            audit = true;
+            let path = format!(
+                "channels/{}/permissions/{}",
+                target("channelId")?,
+                target("overwriteId")?
+            );
+            if op == "setPermission" {
+                body = resources::options(
+                    &input,
+                    &["type", "allow", "deny"],
+                    &["type", "allow", "deny"],
+                )?;
+                (Method::PUT, path)
+            } else {
+                (Method::DELETE, path)
+            }
+        }
         "channel" => {
             let create = op == "create";
             let path = if create || op == "list" {
@@ -182,7 +256,20 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
                             body["topic"] = json!(topic)
                         }
                     }
-                    if body == json!({}) {
+                    let extra = resources::options(
+                        &input,
+                        &[
+                            "rate_limit_per_user",
+                            "nsfw",
+                            "position",
+                            "permission_overwrites",
+                        ],
+                        &[],
+                    )?;
+                    body.as_object_mut()
+                        .unwrap()
+                        .extend(extra.as_object().unwrap().clone());
+                    if body == json!({}) && !input.deferred("options") {
                         return Err("provide a channel change".into());
                     }
                     if create { Method::POST } else { Method::PATCH }
@@ -191,11 +278,17 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
             };
             (method, path)
         }
+        "message" if op == "dm" => {
+            target("userId")?;
+            body = input.payload("dm")?;
+            files = input.files()?;
+            (Method::POST, "users/@me/channels".into())
+        }
         "message" => {
             let mut path = format!("channels/{}/messages", target("channelId")?);
             let method = match op.as_str() {
-                "send" | "wait" => {
-                    body = json!({"content":text("content",2000,true)?,"allowed_mentions":{"parse":[],"replied_user":false}});
+                "send" | "wait" | "poll" => {
+                    body = input.payload(&op)?;
                     if op == "wait" {
                         target("responderId")?;
                         let modal = match setting("mode", "choice")?.as_str() {
@@ -204,8 +297,19 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
                             _ => return Err("invalid response mode".into()),
                         };
                         number("minutes", 1440, 1, 10080)?;
+                        labels[0] = text(if modal { "openLabel" } else { "yesLabel" }, 80, false)?;
+                        if labels[0].is_empty() {
+                            labels[0] = if modal { "Respond" } else { "Yes" }.into();
+                        }
+                        if !modal {
+                            let no = text("noLabel", 80, false)?;
+                            if !no.is_empty() {
+                                labels[1] = no;
+                            }
+                        }
                         wait = Some(modal);
-                    } else {
+                    } else if op == "send" {
+                        files = input.files()?;
                         let reply = id("replyId", false)?;
                         if !reply.is_empty() {
                             body["message_reference"] = json!({"message_id":reply})
@@ -214,16 +318,34 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
                     Method::POST
                 }
                 "list" => Method::GET,
-                "get" | "delete" | "react" => {
+                "pin" | "unpin" => {
+                    audit = true;
+                    path.push_str(&format!("/pins/{}", target("messageId")?));
+                    if op == "pin" {
+                        Method::PUT
+                    } else {
+                        Method::DELETE
+                    }
+                }
+                "get" | "delete" | "react" | "removeReaction" | "reactions" | "edit"
+                | "publish" => {
                     path.push_str(&format!("/{}", target("messageId")?));
                     match op.as_str() {
                         "get" => Method::GET,
+                        "edit" => {
+                            body = input.payload("edit")?;
+                            Method::PATCH
+                        }
+                        "publish" => {
+                            path.push_str("/crosspost");
+                            Method::POST
+                        }
                         "delete" => {
                             audit = true;
                             Method::DELETE
                         }
                         // Only a rendered item has an emoji to validate and encode.
-                        "react"
+                        "react" | "removeReaction" | "reactions"
                             if source.is_none()
                                 && cfg["emoji"].as_str().is_some_and(|s| s.contains("{{")) =>
                         {
@@ -242,8 +364,17 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
                             const SEGMENT: &percent_encoding::AsciiSet =
                                 &percent_encoding::NON_ALPHANUMERIC.remove(b'_');
                             let encoded = percent_encoding::utf8_percent_encode(&emoji, SEGMENT);
-                            path.push_str(&format!("/reactions/{encoded}/@me"));
-                            Method::PUT
+                            path.push_str(&format!("/reactions/{encoded}"));
+                            if op == "reactions" {
+                                Method::GET
+                            } else {
+                                path.push_str("/@me");
+                                if op == "react" {
+                                    Method::PUT
+                                } else {
+                                    Method::DELETE
+                                }
+                            }
                         }
                     }
                 }
@@ -251,15 +382,30 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
             };
             (method, path)
         }
-        _ => {
+        "member" => {
             let server = target("serverId")?;
             if op == "list" {
                 (Method::GET, format!("guilds/{server}/members"))
+            } else if op == "search" {
+                url.query_pairs_mut()
+                    .append_pair("query", &text("queryText", 100, true)?)
+                    .append_pair("limit", &number("limit", 25, 1, 100)?.to_string());
+                (Method::GET, format!("guilds/{server}/members/search"))
             } else {
-                audit = true;
+                audit = op != "get";
                 let user = target("userId")?;
                 let member = format!("guilds/{server}/members/{user}");
                 match op.as_str() {
+                    "get" => (Method::GET, member),
+                    "nickname" => {
+                        let nick = text("nickname", 32, cfg["clearNickname"] != true)?;
+                        body["nick"] = if cfg["clearNickname"] == true {
+                            Value::Null
+                        } else {
+                            json!(nick)
+                        };
+                        (Method::PATCH, member)
+                    }
                     "ban" | "unban" => {
                         if op == "ban" {
                             body["delete_message_seconds"] =
@@ -304,11 +450,20 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
                 }
             }
         }
+        _ => resources::build(
+            &resource, &op, &input, &mut ids, &mut body, &mut audit, &mut url,
+        )?,
     };
+    if resource == "message" && cfg["includeMetadata"] == true && op != "dm" {
+        let server = id("linkServerId", false)?;
+        if !server.is_empty() {
+            ids["linkServerId"] = json!(server);
+        }
+    }
     url.set_path(&format!("/api/v10/{path}"));
-    if op == "list" && resource != "channel" {
+    if (op == "list" && matches!(resource.as_str(), "member" | "message")) || op == "reactions" {
         limit = number("limit", 25, 1, 100)? as usize;
-        let key = if resource == "member" {
+        let key = if resource == "member" || op == "reactions" {
             "after"
         } else {
             "before"
@@ -335,6 +490,8 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
         ids,
         limit,
         wait,
+        labels,
+        files,
     })
 }
 
@@ -343,6 +500,28 @@ fn snowflake(value: &Value) -> Result<&str, String> {
         .as_str()
         .filter(|s| valid_id(s))
         .ok_or_else(|| INVALID.into())
+}
+
+pub fn split(cfg: &Value, item: String) -> Result<Vec<String>, String> {
+    let resource = cfg["resource"].as_str().unwrap_or("message");
+    let (field, default) = operation(resource)?;
+    let key = match cfg[field].as_str().unwrap_or(default) {
+        "list" | "search" => format!("{resource}s"),
+        "reactions" => "users".into(),
+        _ => return Ok(vec![item]),
+    };
+    let data: Value = serde_json::from_str(&item).map_err(|_| INVALID)?;
+    let rows = data[&key].as_array().ok_or(INVALID)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(meta) = data.get("_discord") {
+                row["_discord"] = meta.clone();
+            }
+            row.to_string()
+        })
+        .collect())
 }
 
 impl Request {
@@ -365,7 +544,7 @@ fn dispatch(r: &Request) -> Result<Value, String> {
     if r.wait.is_some() {
         return Err("Discord wait requires host-managed signed interactions".into());
     }
-    let mut req = super::request(r.url.as_str(), r.body.clone());
+    let mut req = message::request(r.url.as_str(), r.body.clone(), r.files.clone())?;
     req.method = r.method.to_string();
     if !r.reason.is_empty() {
         req.headers.push((
@@ -388,7 +567,16 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
     if !success {
         let mut message = match status {
             401 => "authentication failed; test the Discord Bot credential and enter the raw token without the Bot prefix",
-            403 => "missing permission",
+            403 => match (r.resource.as_str(),r.op.as_str()){
+                ("message","pin"|"unpin")=>"missing permission: check Pin Messages",
+                ("message","dm")=>"cannot send direct message; check recipient privacy settings",
+                ("message","edit")=>"cannot edit this message; the bot must be its author",
+                ("role",_)|("member","addRole"|"removeRole")|("channel","setPermission"|"deletePermission")=>"missing permission: check Manage Roles and bot role hierarchy",
+                ("channel",_)=>"missing permission: check View Channel, Manage Channels and overrides",
+                ("thread",_)=> "missing permission: check Create Threads and Manage Threads",
+                ("ban",_)|("member","ban"|"unban")=>"missing permission: check Ban Members and role hierarchy",
+                _=>"missing permission; check channel overrides, bot role hierarchy and operation permissions",
+            },
             404 => "object not found",
             429 => "rate limited",
             _ => "request rejected",
@@ -408,9 +596,22 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
     }
     let member = r.resource == "member";
     let message = r.resource == "message";
+    if !matches!(r.resource.as_str(), "message" | "channel" | "member") {
+        return resources::response(r, status, result);
+    }
     if matches!(
         r.op.as_str(),
-        "react" | "kick" | "ban" | "unban" | "addRole" | "removeRole"
+        "react"
+            | "removeReaction"
+            | "pin"
+            | "unpin"
+            | "setPermission"
+            | "deletePermission"
+            | "kick"
+            | "ban"
+            | "unban"
+            | "addRole"
+            | "removeRole"
     ) || (message && r.op == "delete")
     {
         if status != 204 {
@@ -421,7 +622,22 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
         receipt["operation"] = json!(r.op);
         return Ok(receipt);
     }
-    if r.op == "list" {
+    if r.op == "reactions" {
+        let rows = result
+            .as_array()
+            .filter(|a| a.len() <= r.limit)
+            .ok_or(INVALID)?;
+        for row in rows {
+            snowflake(&row["id"])?;
+        }
+        let next = if rows.len() == r.limit {
+            rows.last().map(|u| &u["id"])
+        } else {
+            None
+        };
+        return Ok(json!({"users":rows,"nextAfter":next}));
+    }
+    if r.op == "list" || r.op == "search" {
         let rows = result.as_array().ok_or(INVALID)?;
         if r.limit > 0 && rows.len() > r.limit {
             return Err(INVALID.into());
@@ -461,6 +677,7 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod v1;
 
     #[test]
     fn unauthorized_points_to_raw_token_without_echoing_discord_details() {

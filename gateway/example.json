@@ -1,0 +1,8 @@
+{
+  "guild": "100000000000000001",
+  "channels": ["100000000000000002"],
+  "users": ["100000000000000003"],
+  "events": ["command", "button", "form"],
+  "buttons": ["Deploy", "Cancel", "Postpone"],
+  "fields": ["Environment", "Change request", "Reason"]
+}

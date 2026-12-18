@@ -3,6 +3,7 @@ use wormation_plugin_sdk::guest_v3::{self as api, *};
 
 mod bot;
 mod legacy;
+mod message;
 mod schema;
 mod webhook;
 
@@ -34,18 +35,16 @@ impl api::exports::wormation::node::node::Guest for Discord {
             descriptor(
                 BOT,
                 "Discord",
-                "Manage channels, messages and members, or wait for a signed response.",
+                "Send notifications, manage Discord servers and conversations, or wait for a response.",
                 vec![Expressions, Clock, Http],
                 schema::fields(),
             ),
             descriptor(
                 WEBHOOK,
                 "Discord Webhook",
-                "Send text to a Discord channel without a bot.",
+                "Send messages, embeds and attachments without a bot.",
                 vec![Expressions, Batch, Http],
-                json!({"fields":[
-                    {"name":"message","label":"Message","type":"text","required":true,"expression":true}
-                ]}),
+                schema::webhook(),
             ),
             descriptor(
                 APPROVAL,
@@ -53,7 +52,6 @@ impl api::exports::wormation::node::node::Guest for Discord {
                 "Send Approve and Reject buttons for an Approval in this run.",
                 vec![Expressions, Approval],
                 json!({"fields":[
-                    {"name":"baseUrl","label":"Discord API origin","type":"string","default":BASE,"runtimeExpression":false},
                     {"name":"channelId","label":"Channel ID","type":"string","required":true,"runtimeExpression":false},
                     {"name":"approvalNodeId","label":"Approval node ID","type":"string","required":true,"runtimeExpression":false},
                     {"name":"message","label":"Message","type":"text","default":MESSAGE,"expression":true}
@@ -93,8 +91,7 @@ impl api::exports::wormation::node::node::Guest for Discord {
         }
         if kind == BOT && total > 16 {
             return Err(NodeError::Config(
-                "Discord bot accepts at most 16 inputs; keep larger batches on the native node"
-                    .into(),
+                "Discord bot accepts at most 16 inputs".into(),
             ));
         }
         if ctx.resumed {
@@ -129,11 +126,16 @@ impl api::exports::wormation::node::node::Guest for Discord {
             let result = match kind.as_str() {
                 BOT if legacy => legacy::execute(&cfg, &origin),
                 BOT => bot::execute(&cfg, &origin),
-                WEBHOOK => webhook::send(&origin),
+                WEBHOOK => webhook::send(&cfg, &origin),
                 APPROVAL => Ok(item.to_string()),
                 _ => return Err(NodeError::Config("Unknown Discord kind".into())),
             };
             match result {
+                Ok(item) if kind == BOT && !legacy && cfg["splitResults"] == true => {
+                    for row in bot::split(&cfg, item).map_err(NodeError::Execution)? {
+                        rows.push(output(row, source(offset + i as u32)));
+                    }
+                }
                 Ok(item) => rows.push(output(item, origin)),
                 Err(e) if kind == WEBHOOK => {
                     return Err(NodeError::Execution(format!(

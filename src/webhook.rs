@@ -1,20 +1,49 @@
-use super::{BASE, Source, host, render, request, valid_id};
+use super::{BASE, Source, host, message, valid_id};
 use serde_json::{Value, json};
 
 const UNCERTAIN: &str = "delivery uncertain";
-const INVALID: &str = "Message must be nonblank text of at most 2,000 UTF-16 units";
 
-pub fn send(source: &Source) -> Result<String, String> {
-    let message = render("message", source).map_err(|_| INVALID)?;
-    let content = message
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 2000)
-        .ok_or(INVALID)?;
-    let req = request(
-        BASE,
-        json!({"content":content,"allowed_mentions":{"parse":[]}}),
-    );
-    receipt(host::http_fetch(&req).map_err(|_| UNCERTAIN)?)
+pub fn send(cfg: &Value, source: &Source) -> Result<String, String> {
+    let input = message::Input {
+        cfg,
+        source: Some(source),
+    };
+    let mut body = input.payload("webhook")?;
+    for (field, key, max) in [
+        ("username", "username", 80),
+        ("avatarUrl", "avatar_url", 2048),
+    ] {
+        let value = input.text(field, max)?;
+        if !value.is_empty() {
+            if field == "avatarUrl" {
+                message::url(&value)?;
+            }
+            body[key] = json!(value);
+        }
+    }
+    let req = message::request(BASE, body, input.files()?)?;
+    let server = if cfg["includeMetadata"] == true {
+        input.text("linkServerId", 20)?
+    } else {
+        String::new()
+    };
+    if !server.is_empty() && !valid_id(&server) {
+        return Err("Invalid server ID".into());
+    }
+    let item = receipt(host::http_fetch(&req).map_err(|_| UNCERTAIN)?)?;
+    if cfg["includeMetadata"] != true {
+        return Ok(item);
+    }
+    let mut data: Value = serde_json::from_str(&item).map_err(|_| UNCERTAIN)?;
+    data["_discord"] = json!({"resource":"webhook","operation":"send","ids":{"messageId":data["messageId"],"channelId":data["channelId"]}});
+    if !server.is_empty() {
+        let channel = data["channelId"].as_str().ok_or(UNCERTAIN)?;
+        let message = data["messageId"].as_str().ok_or(UNCERTAIN)?;
+        data["_discord"]["messageUrl"] = json!(format!(
+            "https://discord.com/channels/{server}/{channel}/{message}"
+        ));
+    }
+    Ok(data.to_string())
 }
 
 fn receipt(reply: host::HttpResponse) -> Result<String, String> {
