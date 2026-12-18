@@ -1,6 +1,7 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+from pick import pick
 
 from bridge import Bridge
 
@@ -16,6 +17,19 @@ def interaction(user=3):
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_server_picker(self):
+        async def items(*rows, limit=None):
+            for row in rows:
+                yield row
+
+        obj = SimpleNamespace(id=4, name="Support")
+        guild = SimpleNamespace(id=1, name="Example", fetch_channels=AsyncMock(return_value=[obj]),
+                                fetch_roles=AsyncMock(return_value=[obj]), fetch_members=lambda **kw: items(obj))
+        client = SimpleNamespace(fetch_guilds=lambda **kw: items(guild))
+        with patch("builtins.input", return_value="1"), patch("builtins.print"):
+            ids = await pick(client, ["channel", "member", "role"])
+        self.assertEqual(ids, dict(serverId="1", guildId="1", channelId="4", userId="4", roleId="4"))
+
     def setUp(self):
         self.bridge = Bridge(CONFIG, "https://example.org/hook", "fixture")
 

@@ -85,6 +85,11 @@ Reaction users use `after`. Member search uses `queryText`.
 ### Resource configuration
 
 Use **Copy ID** in Discord Developer Mode or map list results into ID fields.
+For interactive discovery outside the editor run `uv run gateway/pick.py channel role`
+with the raw bot token at the hidden prompt. Select a server and then its
+channels and roles. Add `member` only if you intend to list the entire server
+membership and have the Server Members intent. The helper prints selected
+IDs as JSON; copy the relevant values to the node. It needs no running bridge.
 Wormation protocol 0.3 offers static selects in guest forms. Live channel,
 member and role pickers are available in the optional Discord command below.
 The original channel and member operations use `serverId`. For the new
