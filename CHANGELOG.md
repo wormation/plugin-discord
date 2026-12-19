@@ -1,5 +1,10 @@
 # Discord for Wormation
 
+## 1.1.1
+
+Updated the Wormation Plugin SDK to 0.3.0 with the forms feature enabled.
+The execution protocol, node settings and credential formats are unchanged.
+
 ## 1.1.0
 
 Run `uv run gateway/pick.py --browser channel` from the source archive to

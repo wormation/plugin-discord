@@ -53,7 +53,8 @@ def diagnostics(api):
             port = int(child.stdout.readline())
 
             @contextmanager
-            def process(binary, env, cwd):
+            def process(binary, env, cwd, *, log=None):
+                # Keep diagnostics in our private capture for the secret checks below.
                 env = dict(env, OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}",
                            OTEL_BSP_SCHEDULE_DELAY="100")
                 with subprocess.Popen([binary], env=env, cwd=cwd, stdout=logs, stderr=logs) as proc:

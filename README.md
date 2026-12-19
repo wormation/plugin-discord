@@ -1,6 +1,6 @@
 # Discord for Wormation
 
-Install the `discord` v1.1.0 tenant package with Wormation server and workers
+Install the `discord` v1.1.1 tenant package with Wormation server and workers
 v0.36.0 or later supporting credential header prefixes, protocol 0.3 and
 `signed-response`. Upgrade all replicas and
 activate protocol 0.3 before installation. Verify the release checksum and
@@ -169,11 +169,11 @@ endpoint at `https://<server>/discord/interactions`.
 ### Migration and verification
 
 Keep previous releases enabled for pinned workflows and pending runs. Activate
-v1.1.0 separately, approve only needed capabilities, rebind compatible
+v1.1.1 separately, approve only needed capabilities, rebind compatible
 credentials and test a draft before publishing. The three node kinds,
 credential formats and grants are unchanged from v0.2.0.
 
-**Upgrading from v0.1.0:** Activate v1.1.0 and approve its Discord Bot credential.
+**Upgrading from v0.1.0:** Activate v1.1.1 and approve its Discord Bot credential.
 Create a new credential with the raw token, test it, and select it on the
 upgraded node in a draft. The old credential stores a full header and cannot
 be reused. Webhook and Approval Bot formats are unchanged. Keep v0.1.0
@@ -194,9 +194,9 @@ cargo test --locked
 sh build.sh
 core=../../wormation
 "$core/target/debug/wormation-server" plugin pack --manifest manifest.toml \
-  --component plugin.wasm --output target/discord-1.1.0.wormation-plugin
+  --component plugin.wasm --output target/discord-1.1.1.wormation-plugin
 python3 verify_v1.py --wormation "$core"
-python3 parity.py --wormation "$core" --bundle target/discord-1.1.0.wormation-plugin
+python3 parity.py --wormation "$core" --bundle target/discord-1.1.1.wormation-plugin
 uv run --with discord.py==2.7.1 python -m unittest discover gateway
 ```
 
