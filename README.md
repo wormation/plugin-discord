@@ -1,6 +1,6 @@
 # Discord for Wormation
 
-Install the `discord` v1.1.1 tenant package with Wormation server and workers
+Install the `discord` v2.0.0 tenant package with Wormation server and workers
 v0.36.0 or later supporting credential header prefixes, protocol 0.3 and
 `signed-response`. Upgrade all replicas and
 activate protocol 0.3 before installation. Verify the release checksum and
@@ -77,8 +77,17 @@ maximum). For reactions use one Unicode emoji or `name:id`. Polls take
 
 Select **Include operation metadata** for `_discord` on ordinary bot and
 webhook outputs. Supply `linkServerId` to get `messageUrl` for individual
-message receipts when Discord omits the guild. Select **Output one item per
-list entry** for downstream processing; leave it off to retain page cursors.
+messages when Discord omits the guild. **Output one item per list entry**
+(`splitResults`) defaults to on. Lists, reacting users and member searches
+return each validated entry in order, preserving duplicates and input links.
+Two messages produce two items; an empty page produces none. Each input
+requests one page. Splitting stops with an error above 100,000 items or
+16 MiB of serialized items across the execution. The 2 MiB response limit
+per call and smaller operation and host limits still apply.
+
+Turn the checkbox off to keep one page object per input, including empty
+pages and any `nextBefore` or `nextAfter` cursor. Use `before` for the
+next messages page and `after` for the next members or reacting users page.
 Server and ban lists use `pageAfter` and return `nextAfter` (100 per page).
 Reaction users use `after`. Member search uses `queryText`.
 
@@ -168,12 +177,24 @@ endpoint at `https://<server>/discord/interactions`.
 
 ### Migration and verification
 
-Keep previous releases enabled for pinned workflows and pending runs. Activate
-v1.1.1 separately, approve only needed capabilities, rebind compatible
-credentials and test a draft before publishing. The three node kinds,
-credential formats and grants are unchanged from v0.2.0.
+**Breaking change from v1.x:** Omitting `splitResults` now enables splitting.
+Keep previous releases, credentials and grants enabled for pinned workflows,
+queued runs and outstanding waits. Install and activate v2.0.0 separately,
+approve only needed capabilities and rebind compatible credentials in a draft.
+The three node kinds, credential formats and grants are unchanged from v0.2.0.
 
-**Upgrading from v0.1.0:** Activate v1.1.1 and approve its Discord Bot credential.
+- To keep the old page shape, explicitly save `splitResults: false` on the
+  upgraded bot. Reopen the draft and check **Output one item per list entry**
+  is off. Keep `{{ $json.messages }}`, `{{ $json.nextBefore }}` and
+  `{{ $json.nextAfter }}` mappings where applicable.
+- For individual items, use `{{ $json.id }}` for a message or reacting user
+  and `{{ $json.user.id }}` for a member. Remove redundant list splitting.
+  Check downstream writes with two entries and with an empty result, which
+  skips the next action. Review message links and metadata before publishing.
+- Publish only after review. To roll back, restore and republish the previous
+  revision with its original package pin. Check delivery before retrying a write.
+
+**Upgrading from v0.1.0:** Activate v2.0.0 and approve its Discord Bot credential.
 Create a new credential with the raw token, test it, and select it on the
 upgraded node in a draft. The old credential stores a full header and cannot
 be reused. Webhook and Approval Bot formats are unchanged. Keep v0.1.0
@@ -184,8 +205,8 @@ separately. Native v1 bot sends use `legacySend: true` and preserve `channel`,
 JSON `body`, query pairs and the HTTP envelope, including legacy mention behavior.
 Native v2 uses resource-specific fields. Keep bot batches above 16 items, legacy
 payloads or responses above 2 MiB, custom origins and outstanding waits
-on their original implementation. Restore and republish the previous revision
-to roll back. Never replay an uncertain write automatically.
+on their original implementation. The native replacement catalog keeps its
+approved pins. Upgrade the installed package in a separate draft.
 
 ```sh
 cargo fmt --check
@@ -194,15 +215,17 @@ cargo test --locked
 sh build.sh
 core=../../wormation
 "$core/target/debug/wormation-server" plugin pack --manifest manifest.toml \
-  --component plugin.wasm --output target/discord-1.1.1.wormation-plugin
+  --component plugin.wasm --output target/discord-2.0.0.wormation-plugin
 python3 verify_v1.py --wormation "$core"
-python3 parity.py --wormation "$core" --bundle target/discord-1.1.1.wormation-plugin
+python3 parity.py --wormation "$core" --bundle target/discord-2.0.0.wormation-plugin
 uv run --with discord.py==2.7.1 python -m unittest discover gateway
 ```
 
 The full parity fixture needs a version-aware `integration.check_second_version`
 in core. Older fixtures hard-code `0.1.0` and fail at the final upgrade check.
-`verify_v1.py` runs independently of that check.
+`verify_v1.py` checks the features introduced in v1 on the new bundle.
+Pass `--previous-bundle /path/to/discord-1.1.1.wormation-plugin` to `parity.py`
+to verify the old grouped default, draft upgrade, publication and rollback.
 
 The fixture uses Docker, Node, Python `cryptography`, the core UI’s `buf`, the debug server and the
 isolated `mock_worker.py` build. It compares native and installed requests

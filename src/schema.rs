@@ -441,6 +441,13 @@ pub(super) fn fields() -> Value {
     fields.push(json!({"name":"hours","label":"Poll duration (hours)","type":"number","default":24,"showIf":poll}));
     rich(&mut fields, false);
     for field in &mut fields {
+        if field["name"] == "splitResults" {
+            field["default"] = json!(true);
+            field["widget"] = json!("checkbox");
+            field["description"] = json!(
+                "Lists, member searches and reacting users emit one item per entry. Turn off to keep the page and any nextBefore or nextAfter cursor."
+            );
+        }
         if matches!(
             field["name"].as_str(),
             Some(

@@ -80,7 +80,7 @@ def verify(api, bundle):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
-    parser.add_argument("--bundle", type=Path, default=Path("target/discord-1.1.1.wormation-plugin"))
+    parser.add_argument("--bundle", type=Path, default=Path("target/discord-2.0.0.wormation-plugin"))
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))

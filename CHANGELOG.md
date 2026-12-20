@@ -1,5 +1,16 @@
 # Discord for Wormation
 
+## 2.0.0
+
+**Breaking:** Discord bot lists, member searches and reacting users now emit
+one item per entry by default. An empty page skips downstream actions. To
+keep grouped pages and `nextBefore` or `nextAfter`, save `splitResults: false`
+in the upgraded draft. Review item counts and mappings before publishing.
+Split messages can include their own `_discord.messageUrl`. The bot rejects
+oversized member searches, server pages and ban pages. Webhook receipts,
+approval pass-through, signed waits and explicit legacy sends are unchanged.
+Keep older versions active for pinned flows and pending runs.
+
 ## 1.1.1
 
 Updated the Wormation Plugin SDK to 0.3.0 with the forms feature enabled.

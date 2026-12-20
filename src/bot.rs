@@ -1,5 +1,5 @@
 use super::message::{self, Input};
-use super::{BASE, NodeResult, Source, host, output, valid_id};
+use super::{BASE, NodeResult, Outcome, Source, host, output, valid_id};
 use chrono::Duration;
 use http::Method;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn operation(resource: &str) -> Result<(&'static str, &'static str), String> {
     }
 }
 
-pub fn execute(cfg: &Value, source: &Source) -> Result<String, String> {
+pub fn execute(cfg: &Value, source: &Source) -> Result<Value, String> {
     let (key, default) = operation(cfg["resource"].as_str().unwrap_or("message"))?;
     let op = cfg[key].as_str().unwrap_or(default);
     build(cfg, Some(source))
@@ -93,27 +93,29 @@ pub fn execute(cfg: &Value, source: &Source) -> Result<String, String> {
             let mut out = dispatch(&r)?;
             if cfg["includeMetadata"] == true {
                 let mut meta = json!({"resource":r.resource,"operation":r.op,"ids":r.ids});
-                if r.resource == "message"
-                    && let (Some(channel), Some(id)) =
-                        (out["channel_id"].as_str(), out["id"].as_str())
-                {
-                    let server = out["guild_id"]
-                        .as_str()
-                        .filter(|s| valid_id(s))
-                        .or(r.ids["linkServerId"].as_str())
-                        .unwrap_or("@me");
-                    if server != "@me" || r.op == "dm" {
-                        meta["messageUrl"] = json!(format!(
-                            "https://discord.com/channels/{server}/{channel}/{id}"
-                        ));
-                    }
-                }
+                message_link(&out, &mut meta);
                 out["_discord"] = meta;
             }
             Ok(out)
         })
-        .map(|v| v.to_string())
         .map_err(|e| format!("Discord {op}: {e}"))
+}
+
+fn message_link(row: &Value, meta: &mut Value) {
+    if meta["resource"] == "message"
+        && let (Some(channel), Some(id)) = (row["channel_id"].as_str(), row["id"].as_str())
+    {
+        let server = row["guild_id"]
+            .as_str()
+            .filter(|s| valid_id(s))
+            .or(meta["ids"]["linkServerId"].as_str())
+            .unwrap_or("@me");
+        if server != "@me" || meta["operation"] == "dm" {
+            meta["messageUrl"] = json!(format!(
+                "https://discord.com/channels/{server}/{channel}/{id}"
+            ));
+        }
+    }
 }
 
 struct Request {
@@ -387,9 +389,10 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
             if op == "list" {
                 (Method::GET, format!("guilds/{server}/members"))
             } else if op == "search" {
+                limit = number("limit", 25, 1, 100)? as usize;
                 url.query_pairs_mut()
                     .append_pair("query", &text("queryText", 100, true)?)
-                    .append_pair("limit", &number("limit", 25, 1, 100)?.to_string());
+                    .append_pair("limit", &limit.to_string());
                 (Method::GET, format!("guilds/{server}/members/search"))
             } else {
                 audit = op != "get";
@@ -502,26 +505,58 @@ fn snowflake(value: &Value) -> Result<&str, String> {
         .ok_or_else(|| INVALID.into())
 }
 
-pub fn split(cfg: &Value, item: String) -> Result<Vec<String>, String> {
+const MAX_ITEMS: usize = 100_000;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct SplitBudget {
+    items: usize,
+    bytes: usize,
+}
+
+pub fn split(
+    cfg: &Value,
+    mut page: Value,
+    origin: Source,
+    budget: &mut SplitBudget,
+    output_rows: &mut Vec<Outcome>,
+) -> Result<(), String> {
     let resource = cfg["resource"].as_str().unwrap_or("message");
     let (field, default) = operation(resource)?;
     let key = match cfg[field].as_str().unwrap_or(default) {
         "list" | "search" => format!("{resource}s"),
         "reactions" => "users".into(),
-        _ => return Ok(vec![item]),
+        _ => {
+            output_rows.push(output(page.to_string(), origin));
+            return Ok(());
+        }
     };
-    let data: Value = serde_json::from_str(&item).map_err(|_| INVALID)?;
-    let rows = data[&key].as_array().ok_or(INVALID)?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let mut row = row.clone();
-            if let Some(meta) = data.get("_discord") {
-                row["_discord"] = meta.clone();
+    let Value::Array(rows) = page.get_mut(&key).ok_or(INVALID)?.take() else {
+        return Err(INVALID.into());
+    };
+    if rows.len() > MAX_ITEMS - budget.items {
+        return Err("Discord output exceeds 100,000 items".into());
+    }
+    for mut row in rows {
+        if cfg["includeMetadata"] == true
+            && let Some(meta) = page.get("_discord")
+        {
+            let mut meta = meta.clone();
+            if key == "messages" {
+                message_link(&row, &mut meta);
             }
-            row.to_string()
-        })
-        .collect())
+            row["_discord"] = meta;
+        }
+        let item = row.to_string();
+        // Count UTF-8 bytes after metadata and JSON escaping, including commas and [].
+        budget.bytes += item.len() + usize::from(budget.items != 0);
+        if budget.bytes > MAX_BYTES - 2 {
+            return Err("Discord output exceeds 16 MiB".into());
+        }
+        budget.items += 1;
+        output_rows.push(output(item, origin.clone()));
+    }
+    Ok(())
 }
 
 impl Request {
@@ -649,7 +684,7 @@ fn response(r: &Request, reply: host::HttpResponse) -> Result<Value, String> {
                 next = Some(id)
             }
         }
-        if rows.len() != r.limit {
+        if rows.len() != r.limit || r.op == "search" {
             next = None
         }
         return Ok(if member {

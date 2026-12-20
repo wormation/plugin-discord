@@ -5,7 +5,7 @@
 - Local checks: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`.
 - One test: `cargo test --locked bot::tests::wait_has_only_unbound_actions -- --exact`.
 - Run `sh build.sh` from the repo root. It needs the `wasm32-unknown-unknown` target and `wasm-tools` to wrap `guest.wasm` as the root `plugin.wasm` component.
-- Repack after code or manifest changes. `python3 parity.py` reads `target/discord.wormation-plugin` and imports fixtures from `../../wormation` by default. See README “Migration and verification” for the pack command and prerequisites. `--export-smoke smoke.json` overwrites the tracked fixture.
+- Repack after code or manifest changes. `python3 parity.py` reads `target/discord-2.0.0.wormation-plugin` and imports fixtures from `../../wormation` by default. See README “Migration and verification” for the pack command and prerequisites. `--export-smoke smoke.json` overwrites the tracked fixture.
 
 ## Plugin contracts
 

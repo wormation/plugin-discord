@@ -154,9 +154,131 @@ fn validate_lists_and_preserve_order() {
         headers: vec![],
     };
     let result = response(&req, reply(json!([{"id":"7"},{"id":"6"}]))).unwrap();
+    let mut rows = vec![];
+    split(
+        &cfg,
+        result,
+        crate::source(0),
+        &mut SplitBudget::default(),
+        &mut rows,
+    )
+    .unwrap();
     assert_eq!(
-        split(&cfg, result.to_string()).unwrap(),
-        vec![r#"{"id":"7"}"#, r#"{"id":"6"}"#]
+        items(rows),
+        vec![(0, json!({"id":"7"})), (0, json!({"id":"6"}))]
     );
     assert!(response(&req, reply(json!([{"id":"0"}]))).is_err());
+}
+
+fn items(rows: Vec<Outcome>) -> Vec<(u32, Value)> {
+    rows.into_iter()
+        .map(|row| {
+            let Outcome::Item(item) = row else {
+                panic!("unexpected failure")
+            };
+            let origin = item.origin.unwrap();
+            assert_eq!(item.port, "main");
+            assert_eq!(origin.port, "main");
+            (origin.index, serde_json::from_str(&item.item).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn list_origins_survive_empty_pages_and_duplicate_entries() {
+    let message = json!({"channel_id":"2","id":"5","content":"ok","body":"note","headers":[],"status":"open","embeds":[{"title":"t"}]});
+    for (cfg, entry, cursor) in [
+        (
+            json!({"channelId":"2","operation":"list","limit":2}),
+            message,
+            Some("nextBefore"),
+        ),
+        (
+            json!({"channelId":"2","messageId":"3","operation":"reactions","emoji":"👍","limit":2}),
+            json!({"id":"5"}),
+            Some("nextAfter"),
+        ),
+        (
+            json!({"resource":"member","serverId":"1","memberOperation":"search","queryText":"x","limit":2}),
+            json!({"user":{"id":"5"}}),
+            None,
+        ),
+        (
+            json!({"resource":"member","serverId":"1","limit":2}),
+            json!({"user":{"id":"5"}}),
+            Some("nextAfter"),
+        ),
+    ] {
+        let req = build(&cfg, None).unwrap();
+        let mut rows = vec![];
+        let mut budget = SplitBudget::default();
+        let page = |data: Value| {
+            response(
+                &req,
+                host::HttpResponse {
+                    status: 200,
+                    body: data.to_string().into_bytes(),
+                    headers: vec![],
+                },
+            )
+        };
+        for (index, count) in [(0, 0), (1, 2), (15, 1)] {
+            let result = page(Value::Array(vec![entry.clone(); count])).unwrap();
+            if let Some(key) = cursor {
+                assert_eq!(
+                    result[key],
+                    if count == 2 { json!("5") } else { Value::Null }
+                );
+            } else {
+                assert!(result["nextAfter"].is_null());
+            }
+            split(&cfg, result, crate::source(index), &mut budget, &mut rows).unwrap();
+        }
+        assert_eq!(
+            items(rows),
+            vec![(1, entry.clone()), (1, entry.clone()), (15, entry.clone())]
+        );
+        assert!(page(json!([entry, null])).is_err());
+        assert!(page(json!([entry, entry, entry])).is_err());
+    }
+}
+
+#[test]
+fn split_limits_span_inputs_and_charge_serialized_metadata() {
+    let cfg = json!({"resource":"role","includeMetadata":true});
+    let meta = json!({"operation":"list"});
+    let entry = json!({"id":"6","name":"🐛\n\""});
+    let data = json!({"roles":[entry],"_discord":meta});
+    let size = json!({"id":"6","name":"🐛\n\"","_discord":meta})
+        .to_string()
+        .len();
+    let mut rows = vec![];
+    let mut budget = SplitBudget {
+        items: MAX_ITEMS - 1,
+        bytes: MAX_BYTES - 2 - size - 1,
+    };
+    split(&cfg, data.clone(), crate::source(1), &mut budget, &mut rows).unwrap();
+    assert_eq!(budget.bytes + 2, MAX_BYTES);
+    assert_eq!(budget.items, MAX_ITEMS);
+    let error = split(&cfg, data.clone(), crate::source(2), &mut budget, &mut rows).unwrap_err();
+    assert!(error.contains("100,000"));
+    budget.items -= 1;
+    budget.bytes -= size;
+    let error = split(&cfg, data, crate::source(2), &mut budget, &mut rows).unwrap_err();
+    assert!(error.contains("16 MiB"));
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn server_and_ban_pages_respect_the_requested_hundred_rows() {
+    for (resource, row) in [
+        ("server", json!({"id":"5"})),
+        ("ban", json!({"user":{"id":"5"}})),
+    ] {
+        let req = build(&json!({"resource":resource,"guildId":"1"}), None).unwrap();
+        let page = |count| resources::response(&req, 200, Value::Array(vec![row.clone(); count]));
+        assert!(page(99).unwrap()["nextAfter"].is_null());
+        assert_eq!(page(100).unwrap()["nextAfter"], "5");
+        assert!(page(101).is_err());
+    }
 }

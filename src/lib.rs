@@ -86,6 +86,7 @@ impl api::exports::wormation::node::node::Guest for Discord {
             .batch
             .map_or((0, items.len() as u32), |b| (b.offset, b.total));
         let legacy = cfg["legacySend"] == true;
+        let split = kind == BOT && !legacy && split_results(&cfg)?;
         if kind == BOT && !legacy && bot::validate(&cfg, total).map_err(NodeError::Config)? {
             return bot::wait(&cfg, source(0)).map_err(NodeError::Execution);
         }
@@ -121,21 +122,26 @@ impl api::exports::wormation::node::node::Guest for Discord {
             .map_err(NodeError::Execution)?;
         }
         let mut rows = Vec::new();
+        // The bot receives all inputs in one invocation. Only the webhook is
+        // windowed; it emits one bounded ID receipt per input (at most 1,024).
+        let mut budget = bot::SplitBudget::default();
         for (i, item) in items.into_iter().enumerate() {
             let origin = source(offset + i as u32);
             let result = match kind.as_str() {
                 BOT if legacy => legacy::execute(&cfg, &origin),
-                BOT => bot::execute(&cfg, &origin),
+                BOT => match bot::execute(&cfg, &origin) {
+                    Ok(page) if split => {
+                        bot::split(&cfg, page, origin, &mut budget, &mut rows)
+                            .map_err(NodeError::Execution)?;
+                        continue;
+                    }
+                    result => result.map(|value| value.to_string()),
+                },
                 WEBHOOK => webhook::send(&cfg, &origin),
                 APPROVAL => Ok(item.to_string()),
                 _ => return Err(NodeError::Config("Unknown Discord kind".into())),
             };
             match result {
-                Ok(item) if kind == BOT && !legacy && cfg["splitResults"] == true => {
-                    for row in bot::split(&cfg, item).map_err(NodeError::Execution)? {
-                        rows.push(output(row, source(offset + i as u32)));
-                    }
-                }
                 Ok(item) => rows.push(output(item, origin)),
                 Err(e) if kind == WEBHOOK => {
                     return Err(NodeError::Execution(format!(
@@ -155,6 +161,14 @@ impl api::exports::wormation::node::node::Guest for Discord {
     }
 }
 api::export_v3!(Discord with_types_in api);
+
+fn split_results(cfg: &Value) -> Result<bool, NodeError> {
+    match cfg.get("splitResults") {
+        None => Ok(true),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(NodeError::Config("splitResults must be a boolean".into())),
+    }
+}
 
 fn source(index: u32) -> Source {
     Source {
@@ -210,4 +224,27 @@ fn approval_uses_host_actions_and_utf16_limit() {
     assert_eq!(buttons[1]["custom_id"], json!({"$approval":"reject"}));
     assert!(approval(&"📝".repeat(1001)).is_err());
     assert!(approval("  ").is_err());
+}
+
+#[test]
+fn split_is_a_static_opt_out() {
+    let schema = schema::fields();
+    let field = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "splitResults")
+        .unwrap();
+    assert_eq!(field["default"], true);
+    assert_eq!(field["runtimeExpression"], false);
+    assert_eq!(field["widget"], "checkbox");
+    assert!(split_results(&json!({})).unwrap());
+    assert!(split_results(&json!({"splitResults":true})).unwrap());
+    assert!(!split_results(&json!({"splitResults":false})).unwrap());
+    for invalid in [json!(null), json!("false"), json!(0), json!([]), json!({})] {
+        assert!(matches!(
+            split_results(&json!({"splitResults":invalid})),
+            Err(NodeError::Config(_))
+        ));
+    }
 }

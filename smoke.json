@@ -7,7 +7,7 @@
       "name": "Discord · send webhook",
       "credentials": [
         {
-          "type": "plugin:79cfeec2c11ad9d9d1801ec677427515d09eeb6f76f19178c59cb6710f4c03c9",
+          "type": "plugin:74a55ec4d15351b9d981f37a307b9013aca7231ea42235ba65a87bbce953ca6c",
           "name": "Discord smoke webhook"
         }
       ],
@@ -35,7 +35,7 @@
           },
           {
             "id": "send",
-            "type": "tenantpkg.discord.discord.webhook@1.1.1:f13061cc1d6cdd8c757e221e1d3acfc6f544a6777e9409338e26109eff747506",
+            "type": "tenantpkg.discord.discord.webhook@2.0.0:94bb44620f700ec8fb04de440ded3497af2531554f2848e8c98838a30bbf535b",
             "position": {
               "x": 270,
               "y": 0

@@ -1,5 +1,6 @@
 """Compare native and installed Discord operations through the isolated mock worker."""
 import argparse
+import base64
 from contextlib import contextmanager
 import hashlib
 import json
@@ -142,6 +143,7 @@ class Fixture:
     def __init__(self):
         self.calls = []
         self.mode = ""
+        self.replies = []
 
     def __call__(self, method, path, headers, raw):
         assert headers["x-fixture-origin"] == ORIGIN
@@ -153,6 +155,8 @@ class Fixture:
             assert headers["Authorization"] == TOKEN
         body = json.loads(raw) if raw else None
         self.calls.append((method, path, headers.get("X-Audit-Log-Reason"), body))
+        if self.replies:
+            return self.replies.pop(0)
         if self.mode == "lost":
             return None, None
         if self.mode == "rate":
@@ -198,6 +202,136 @@ def operations():
                         serverId="1", timeoutMode="clear")
 
 
+def run_draft(call, flow, inputs, node):
+    run = call("RunService/StartRun", flowId=flow["id"], draft=flow,
+               inputJson=json.dumps(inputs))["runId"]
+    call("RunService/WatchRun", runId=run)
+    state = call("RunService/GetRun", runId=run)["state"]["run"]
+    clean(state)
+    assert state["status"] == "succeeded", state.get("error")
+    data = call("RunService/GetNodeData", runId=run, nodeId=node, side="DATA_SIDE_OUTPUT")
+    clean(data)
+    return json.loads(data.get("itemsJson") or "[]")
+
+
+def list_drafts(api, call, mock, account, previous):
+    """Reopen saved settings, follow the original input link and roll back a real draft."""
+    kind, credential = account
+    config = dict(operation="list", channelId="2", limit=2, before="{{ $json.before }}")
+    first = [dict(MESSAGE, id="7"), dict(MESSAGE, id="6")]
+    second = [dict(MESSAGE, id="5")]
+    inputs = [dict(before=s) for s in ("9", "8", "6")]
+    flow = flow_step(call, kind, dict(config, credential=credential))
+    start, step = flow["nodes"]
+    out = dict(id="out", type="core.set")
+    flow["nodes"].append(out)
+    flow["edges"].append({"from": "step", "to": "out"})
+
+    def save(target, token, flag, grouped):
+        cfg = dict(config, credential=token)
+        if flag is not None:
+            cfg["splitResults"] = flag
+        step.update(type=target, configJson=json.dumps(cfg))
+        assignments = [
+            dict(name="result", value="{{ $json.nextBefore }}" if grouped else "{{ $json.id }}"),
+            dict(name="input", value="{{ $('%s').linked().before }}" % start["id"])]
+        out["configJson"] = json.dumps(dict(keepOnlySet=True, assignments=assignments))
+        saved = call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])["flow"]
+        draft = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        assert saved["nodes"] == draft["nodes"]
+        flow["draftVersion"] = draft["draftVersion"]
+        node = next(n for n in draft["nodes"] if n["id"] == "step")
+        assert node["type"] == target and json.loads(node["configJson"]) == cfg
+        mock.calls.clear()
+        mock.replies = [(200, rows) for rows in ([], first, second)]
+        rows = run_draft(call, draft, inputs, "out")
+        assert [c[:2] for c in mock.calls] == [
+            ("GET", "/api/v10/channels/2/messages?limit=2&before=" + i["before"]) for i in inputs]
+        expected = [(None, "9"), ("6", "8"), (None, "6")] if grouped else [
+            ("7", "8"), ("6", "8"), ("5", "6")]
+        assert rows == [dict(result=value, input=source) for value, source in expected], rows
+        return draft
+
+    def publish(draft, current):
+        return call("VersionService/PublishFlow", flowId=draft["id"],
+                    expectedDraftVersion=draft["draftVersion"], expectedPublishedVersion=current)["flow"]
+
+    if previous:
+        old = api.install(call, previous)
+        assert old["version"] == "1.1.1"
+        old_kind = next(k for k in old["kinds"] if ".discord.bot@" in k)
+        recipe = next(r["id"] for r in old["credentialRequests"] if r["label"] == "Discord Bot")
+        call("PluginService/SetPluginActivation", package="discord", version=old["version"],
+             installation=old["installation"], enabled=True, hosts=["discord.com"],
+             operations=[], approvedTypes=[recipe], acknowledgeUnsigned=True)
+        token = call("CredentialService/CreateCredential", name="Previous bot", type=recipe,
+                     fields=dict(token=TOKEN[4:]))["credential"]["id"]
+        original = save(old_kind, token, None, True)
+        version = publish(original, original.get("publishedVersion", "0"))["publishedVersion"]
+        flow["publishedVersion"] = version
+    save(kind, credential, False, True)
+    save(kind, credential, True, False)
+    draft = save(kind, credential, None, False)
+    mock.calls.clear()
+    mock.replies = [(200, [])]
+    assert run_draft(call, draft, inputs[:1], "out") == [] and len(mock.calls) == 1
+    if previous:
+        assert draft["publishedVersion"] == version
+        upgraded = publish(draft, version)
+        restored = call("VersionService/RestoreVersion", flowId=flow["id"], version=version,
+                        expectedDraftVersion=draft["draftVersion"])["flow"]
+        assert restored["nodes"] == original["nodes"]
+        publish(restored, upgraded["publishedVersion"])
+        print("1.1.1 grouped default, draft upgrade, publication and rollback passed", flush=True)
+    print("Reopened split, grouped and omitted settings, cursors and linked inputs passed", flush=True)
+
+
+def response_checks(api, call, mock, pairs, previous):
+    kind, credential = pairs["bot"][1]
+    list_drafts(api, call, mock, pairs["bot"][1], previous)
+
+    def run(cfg, replies, expected, *, collect=False):
+        mock.calls.clear()
+        mock.replies = replies.copy()
+        result = api.run(call, kind, dict(cfg, credential=credential), [ITEM]*len(replies), collect=collect)
+        clean(result)
+        assert result["status"] == "succeeded", result.get("error")
+        assert json.loads(result.get("itemsJson") or "[]") == expected, result
+        assert len(mock.calls) == len(replies) and not mock.replies
+        return result
+
+    messages = dict(operation="list", channelId="2", limit=2)
+    run(messages, [(200, [])], [])
+    page = [dict(MESSAGE, id="7"), dict(MESSAGE, id="6")]
+    run(dict(messages, splitResults=False), [(200, page)], [dict(messages=page, nextBefore="6")])
+    meta = dict(resource="message", operation="list", ids=dict(channelId="2", linkServerId="1"))
+    run(dict(messages, includeMetadata=True, linkServerId="1"), [(200, page)],
+        [dict(row, _discord=dict(meta, messageUrl="https://discord.com/channels/1/2/"+row["id"])) for row in page])
+    users = [dict(id="4"), dict(id="5")]
+    reactions = dict(operation="reactions", channelId="2", messageId="3", emoji="👍", limit=2)
+    run(reactions, [(200, []), (200, users)], users)
+    run(dict(reactions, splitResults=False), [(200, users)], [dict(users=users, nextAfter="5")])
+    members = [dict(user=u) for u in users]
+    search = dict(resource="member", memberOperation="search", serverId="1", queryText="a")
+    run(search, [(200, []), (200, members)], members)
+    mixed = run(messages, [(200, []), (200, [MESSAGE, None]), (403, dict(message=SECRET)), (200, page)],
+                page, collect=True)
+    assert len(mixed["failures"]) == 2
+    assert all(f"item {i}:" in f["error"] for i, f in enumerate(mixed["failures"], 1))
+    mock.calls.clear()
+    invalid = api.run(call, kind, dict(SEND, credential=credential, splitResults="false"), [ITEM])
+    assert invalid["status"] == "failed" and not mock.calls
+    invalid = api.run(call, kind, dict(SEND, operation="wait", responderId="4", credential=credential), [ITEM]*2)
+    assert invalid["status"] == "failed" and not mock.calls
+    hook, token = pairs["webhook"][1]
+    mock.replies = [(200, MESSAGE)]*15 + [(503, dict(message=SECRET))]
+    result = execute(api, call, hook, dict(WEBHOOK, credential=token), [dict(text=str(i)) for i in range(17)])
+    assert result["status"] == "failed" and "item 15" in result["error"]
+    assert [c[3]["content"] for c in mock.calls] == [str(i) for i in range(16)]
+    mock.calls.clear()
+    print("Discord pages, metadata, reactions, search, collection and webhook stop at index 15 passed", flush=True)
+
+
 def compare(api, call, mock, pairs):
     def run(which, config, *, name="", items=None, count=1, ok=True, callback=None):
         pair = []
@@ -206,6 +340,8 @@ def compare(api, call, mock, pairs):
             cfg = dict(config, credential=credential)
             if name == "legacy" and index:
                 cfg["legacySend"] = True
+            if name.endswith(".list") and index:
+                cfg["splitResults"] = False  # Native bot v2 returns grouped pages.
             version = None if index or which != "bot" else (1 if name == "legacy" else 2)
             result = execute(api, call, kind, cfg, items or [ITEM], version=version,
                              approval=which == "approval", callback=callback)
@@ -213,7 +349,10 @@ def compare(api, call, mock, pairs):
             assert len(mock.calls) == count, (name, kind, len(mock.calls))
             rows = json.loads(result.get("itemsJson") or "[]")
             if name == "legacy":
+                assert rows[0]["body"] == MESSAGE and rows[0]["status"] == 200
                 rows[0]["headers"].pop("date", None)
+            if name == "send":
+                assert rows == [MESSAGE]
             if name == "member.timeout":
                 body = mock.calls[0][3]
                 until = datetime.fromisoformat(body.pop("communication_disabled_until"))
@@ -327,6 +466,9 @@ def check(api, args):
         plugin = api.install(call, args.bundle, "wormation/plugin-discord" if args.marketplace else None)
         kinds = {service: next(k for k in plugin["kinds"] if f".discord.{service}@" in k)
                  for service in NATIVE}
+        data = json.loads(args.bundle.read_bytes())
+        digest = hashlib.sha256(base64.b64decode(data["component"])).hexdigest()
+        assert all(k.endswith(f'@{plugin["version"]}:{digest}') for k in kinds.values())
         recipes = {name: next(r["id"] for r in plugin["credentialRequests"] if r["label"] == label)
                    for name, label in [("webhook", "Discord Webhook"), ("bot", "Discord Bot"),
                                        ("approval", "Discord Approval Bot")]}
@@ -348,6 +490,9 @@ def check(api, args):
         if args.marketplace:
             assert draft == json.loads(Path("smoke.json").read_text())
         flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(draft))["flowIds"]
+        imported = call("FlowService/GetFlow", id=flow_id)["flow"]
+        assert run_draft(call, imported, [{}], "send") == [dict(channelId="2", messageId="3")]
+        assert len(mock.calls) == 1 and mock.calls[0][3]["content"] == "Hello from Wormation!"
         config = dict(WEBHOOK, credential=hook)
         assert api.run(call, kinds["webhook"], config, [ITEM])["status"] == "succeeded"
         mock.calls.clear()
@@ -360,6 +505,7 @@ def check(api, args):
             "webhook": [(NATIVE["webhook"], credential(call, "webhookUrl", "Native hook", url=HOOK)),
                         (kinds["webhook"], hook)]}
         compare(api, call, mock, pairs)
+        response_checks(api, call, mock, pairs, args.previous_bundle)
         oversized = api.run(call, kinds["bot"], dict(SEND, credential=pairs["bot"][1][1]), [ITEM]*17)
         assert oversized["status"] == "failed" and not mock.calls
 
@@ -399,7 +545,8 @@ def check(api, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
-    parser.add_argument("--bundle", type=Path, default=Path("target/discord.wormation-plugin"))
+    parser.add_argument("--bundle", type=Path, default=Path("target/discord-2.0.0.wormation-plugin"))
+    parser.add_argument("--previous-bundle", type=Path, help="Also test upgrade and rollback from 1.1.1")
     parser.add_argument("--export-smoke", type=Path)
     parser.add_argument("--migration", action="store_true")
     parser.add_argument("--marketplace", action="store_true")

@@ -347,6 +347,9 @@ pub(super) fn response(r: &Request, status: u16, result: Value) -> Result<Value,
         }
         .as_array()
         .ok_or(INVALID)?;
+        if matches!(key, "server" | "ban") && rows.len() > 100 {
+            return Err(INVALID.into());
+        }
         let mut last = None;
         for row in rows {
             last = Some(identity(row)?);
