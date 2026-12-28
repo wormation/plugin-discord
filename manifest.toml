@@ -1,5 +1,5 @@
 id = "discord"
-version = "3.1.0"
+version = "3.1.0-rc.1"
 kinds = ["discord.bot", "discord.webhook", "discord.approval_link"]
 hosts = ["discord.com"]
 icon = "brand:discord"
