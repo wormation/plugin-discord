@@ -1,4 +1,4 @@
-"""Verify v1-only features with the core's isolated mock worker and a disposable tenant."""
+"""Exercise installed Discord operations with the isolated mock worker."""
 import argparse
 import json
 import sys
@@ -74,13 +74,13 @@ def verify(api, bundle):
         assert calls[-1][2]["message"]["allowed_mentions"] == {"parse": []}
         row, = run("webhook", username="Build", files='[{"name":"hello.txt","base64":"aGVsbG8="}]')
         assert row == {"channelId": "2", "messageId": "3"}
-    print("Discord v1 installed-node checks passed")
+    print("Discord installed-node checks passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
-    parser.add_argument("--bundle", type=Path, default=Path("target/discord-2.0.0.wormation-plugin"))
+    parser.add_argument("--bundle", type=Path, default=Path("target/discord-3.1.0.wormation-plugin"))
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))

@@ -1,11 +1,11 @@
 # Discord for Wormation
 
-Install the `discord` v2.0.0 tenant package with Wormation server and workers
-v0.36.0 or later supporting credential header prefixes, protocol 0.3 and
-`signed-response`. Upgrade all replicas and
-activate protocol 0.3 before installation. Verify the release checksum and
-installation policy, approve `discord.com`, then approve only the credentials
-and operations needed by your flows. Each kind has a separate required picker.
+Install the `discord` v3.1.0 tenant package on Wormation 0.73.0+ with protocol 0.3
+active, `execution-metadata` support, credential header prefixes and
+`resourceAction` form conditions.
+Upgrade the Admin UI, server and workers together. Verify the release checksum
+and installation policy, approve `discord.com`, then approve just the bot
+or webhook credential types your flows need.
 
 ### Discord Webhook (`discord.webhook`)
 
@@ -25,14 +25,14 @@ Portal’s **Bot** page. Wormation adds `Bot ` automatically. Test the credentia
 with **Test connection** (`GET /api/v10/users/@me`). This checks authentication
 without sending a message. Check channel permissions separately.
 
-Use decimal IDs as strings. Leave **Legacy send** off and supply `content`
+Use decimal IDs as strings. Choose **Message → Send** and supply `content`
 and `channelId` (the channel ID, not the server ID) to send without pings.
 For HTTP 401, check the token and remove any prefix. For HTTP 403, check
 the bot’s roles and channel permission overrides.
 
 | Resource | Operations |
 |---|---|
-| Message | Send, wait, get, list, edit own message, delete, pin, unpin, react, remove own reaction, list reacting users, publish announcement, DM, poll |
+| Message | Send, get, list, edit own message, delete, pin, unpin, react, remove own reaction, list reacting users, publish announcement, DM, poll |
 | Channel | Get, list, create, update, delete, set or delete permission overwrite |
 | Member | Get, list, search, set or clear nickname, add role, remove role, timeout or clear timeout, ban, unban, kick |
 | Server | Get, list accessible servers |
@@ -46,11 +46,6 @@ the bot’s roles and channel permission overrides.
 
 List messages and members one page at a time (`nextBefore`, `nextAfter`).
 Check Discord’s member and message content intents if fields are missing.
-Grant **signed-response** for waits. Set a single `responderId`, choose
-Yes/No or text, and supply exactly one input. The host parks the run until
-the signed response or timeout. `yesLabel`, `noLabel` and `openLabel` change
-the button text; the response remains a boolean or text. This response does
-not approve a workflow.
 
 ### Messaging and outputs
 
@@ -66,7 +61,7 @@ The simple embed comes first. The combined limit is 10 embeds and 6,000
 UTF-16 text units. `silent` suppresses push notifications. To allow explicit
 mentions, set `mentionUsers` or `mentionRoles` to comma-separated decimal IDs
 and include `<@123>` or `<@&456>` in content. Never populate the allowlist
-from untrusted message text. Legacy sends retain their original semantics.
+from untrusted message text.
 
 Bot sends, DMs and webhooks accept `files`, e.g.
 `[{"name":"hello.txt","base64":"aGVsbG8="}]`. Use up to ten simple ASCII
@@ -138,7 +133,7 @@ enabling moderation, especially role order and channel overrides.
 `gateway/bridge.py` runs separately from the WASM bundle. Use a **dedicated**
 Discord application with the bot and applications.commands scopes. Leave
 its Interactions Endpoint URL empty so Discord delivers events over Gateway.
-Keep the signed-wait/approval application separate. The bridge registers
+The bridge registers
 `/wormation` in one guild and refuses to replace unrelated guild commands.
 
 1. Copy `gateway/example.json` outside the repository. Set the guild, source
@@ -160,28 +155,59 @@ Use `/wormation action:choose` for up to five custom buttons or
 `/wormation action:form` for up to five text inputs. Other actions emit
 `command`. Optional channel, member and role arguments use Discord pickers.
 Interactions expire after five minutes and start a new workflow via webhook;
-they cannot resume signed waits or authorize approvals. Delivery is best
+they cannot resume a run or authorize approvals. Delivery is best
 effort, with a bounded in-memory queue, no replay and no automatic retries.
 
-### Discord Approval Request (`discord.approval`)
+### Discord Approval Link (`discord.approval_link`)
 
-Save `Bot <token>` separately in **Discord Approval Bot** and grant **approval**.
-Set a fixed `channelId` and the `approvalNodeId` of a downstream **Approval**.
-The first input supplies the message; all inputs pass through. The host binds
-Approve and Reject to this run. Link the intended Discord user to the assigned
-tenant approver using Wormation’s Discord account command.
+Connect **Discord Approval Link → Approval**. Select a **Discord Bot**
+credential, enter the **Channel ID**, then set **Title** and optionally
+**Description**. For example, use `Deploy {{ $json.version }}?` and
+`Review the production release.` The bot needs **View Channel**, **Send
+Messages** and **Embed Links**. Only share details suitable for the channel.
 
-For either interactive flow configure the application ID on server and workers,
-the Discord interaction public key on the server and the application interaction
-endpoint at `https://<server>/discord/interactions`.
+The node posts one embed with a **Review in Wormation** link button per
+nonempty batch, using the first item for templates. It suppresses mentions
+and forwards the original items to **Approval**. Set the reviewer, prompt
+and deadline there. Only connect the protected action to **approved**.
+The reviewer signs in to the correct tenant. Refresh if the request has
+yet to appear. Check delivery before retrying an interrupted run.
+
+Set `WORMATION_PUBLIC_BASE_URL` to the same HTTPS Admin UI origin on the
+server and every worker. Local testing also supports `http://localhost:5173`
+on the same machine. The plugin obtains this origin from execution metadata
+and adds `/approvals?run=` and the current run ID. If the origin is missing
+or invalid, the node fails before sending. No interaction endpoint is needed.
+
+### Send a custom review link
+
+Connect **Message → Send** or **Discord Webhook** before the built-in
+**Approval** node. Paste this into **Content** or **Message**, replacing
+the example address with your public Admin UI address:
+
+```text
+Review this request: https://wormation.example/approvals?run={{ $run.id }}
+```
+
+Wormation inserts the current run ID. The assigned reviewer signs in to the
+correct tenant and decides in **Approvals**. If the message arrives before
+the request opens, refresh the page. Connect the gated action only to
+**approved**. Each input sends a message; the output is a message or receipt.
+Reference the original input or an earlier step for the request details.
 
 ### Migration and verification
 
-**Breaking change from v1.x:** Omitting `splitResults` now enables splitting.
-Keep previous releases, credentials and grants enabled for pinned workflows,
-queued runs and outstanding waits. Install and activate v2.0.0 separately,
-approve only needed capabilities and rebind compatible credentials in a draft.
-The three node kinds, credential formats and grants are unchanged from v0.2.0.
+**Breaking change:** Older packages require retired host operations. Stop
+new runs and finish or cancel affected work, including signed waits, before
+upgrading the fleet. Install v3 and replace pinned nodes in a draft. Select
+new credentials for each action. Bot tokens must omit the `Bot ` prefix.
+
+- Replace Discord Approval Request with a review link and **Approval**.
+  Remove obsolete interaction endpoint and account-link configuration.
+  For standalone responses, the Gateway bridge can start a separate flow.
+- Rebuild Legacy send using **Message → Send**. Check mentions and downstream
+  mappings: the bot returns the message directly. Limit bot batches to 16
+  inputs and HTTP bodies to 2 MiB.
 
 - To keep the old page shape, explicitly save `splitResults: false` on the
   upgraded bot. Reopen the draft and check **Output one item per list entry**
@@ -191,22 +217,8 @@ The three node kinds, credential formats and grants are unchanged from v0.2.0.
   and `{{ $json.user.id }}` for a member. Remove redundant list splitting.
   Check downstream writes with two entries and with an empty result, which
   skips the next action. Review message links and metadata before publishing.
-- Publish only after review. To roll back, restore and republish the previous
-  revision with its original package pin. Check delivery before retrying a write.
-
-**Upgrading from v0.1.0:** Activate v2.0.0 and approve its Discord Bot credential.
-Create a new credential with the raw token, test it, and select it on the
-upgraded node in a draft. The old credential stores a full header and cannot
-be reused. Webhook and Approval Bot formats are unchanged. Keep v0.1.0
-enabled while any workflows or runs still reference it.
-
-Preview replacement on a draft, rebind credentials, review grants, then publish
-separately. Native v1 bot sends use `legacySend: true` and preserve `channel`,
-JSON `body`, query pairs and the HTTP envelope, including legacy mention behavior.
-Native v2 uses resource-specific fields. Keep bot batches above 16 items, legacy
-payloads or responses above 2 MiB, custom origins and outstanding waits
-on their original implementation. The native replacement catalog keeps its
-approved pins. Upgrade the installed package in a separate draft.
+- Test before publishing and resuming ingress. Check delivery before retrying
+  a write. Restoring an old pin alone cannot restore retired functionality.
 
 ```sh
 cargo fmt --check
@@ -215,21 +227,18 @@ cargo test --locked
 sh build.sh
 core=../../wormation
 "$core/target/debug/wormation-server" plugin pack --manifest manifest.toml \
-  --component plugin.wasm --output target/discord-2.0.0.wormation-plugin
+  --component plugin.wasm --output target/discord-3.1.0.wormation-plugin
 python3 verify_v1.py --wormation "$core"
-python3 parity.py --wormation "$core" --bundle target/discord-2.0.0.wormation-plugin
+python3 parity.py --wormation "$core"
 uv run --with discord.py==2.7.1 python -m unittest discover gateway
 ```
 
-The full parity fixture needs a version-aware `integration.check_second_version`
-in core. Older fixtures hard-code `0.1.0` and fail at the final upgrade check.
-`verify_v1.py` checks the features introduced in v1 on the new bundle.
-Pass `--previous-bundle /path/to/discord-1.1.1.wormation-plugin` to `parity.py`
-to verify the old grouped default, draft upgrade, publication and rollback.
-
-The fixture uses Docker, Node, Python `cryptography`, the core UI’s `buf`, the debug server and the
-isolated `mock_worker.py` build. It compares native and installed requests
-on loopback, including signed interactions. Pass `--bundle PATH --export-smoke
-smoke.json` for a CI candidate. Add `--migration` once core recognizes that
-exact pin, or `--marketplace` to verify a published release. The tag workflow
+The fixtures use Docker, Node, the core UI’s `buf`, the debug server and the
+isolated `mock_worker.py` build. They check installed requests on loopback,
+including the review link and approval resume. Pass `--previous-bundle
+/path/to/discord-2.0.0.wormation-plugin` to `parity.py` to verify rejection
+of a retired bundle. Use `--bundle PATH --export-smoke smoke.json` for a CI
+candidate or `--marketplace` for a published release. The tag workflow
 uses the shared [release action](https://github.com/wormation/plugin-release-action).
+Pin both workflows to the same reviewed revision. Its packer and independent
+verifier must support `execution-metadata` (Wormation 0.73.0+).

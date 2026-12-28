@@ -15,7 +15,7 @@ fn rich(fields: &mut Vec<Value>, webhook: bool) {
     let show = if webhook {
         json!({})
     } else {
-        json!({"resource":["message"],"operation":["send","edit","dm","wait","poll"]})
+        json!({"resource":["message"],"operation":["send","edit","dm","poll"]})
     };
     for (name, label, kind) in [
         ("embedTitle", "Embed title", "string"),
@@ -58,7 +58,7 @@ fn rich(fields: &mut Vec<Value>, webhook: bool) {
             "silent",
             "Suppress push notifications",
             "boolean",
-            json!(["send", "dm", "poll", "wait"]),
+            json!(["send", "dm", "poll"]),
         ),
         (
             "files",
@@ -78,6 +78,18 @@ fn rich(fields: &mut Vec<Value>, webhook: bool) {
             },
         ));
     }
+}
+
+pub(super) fn approval_link() -> Value {
+    json!({"executionMetadata":true,"fields":[
+        {"name":"channelId","label":"Channel ID","type":"string","required":true,"runtimeExpression":false,
+         "description":"Use a text channel where the bot can send messages and embed links."},
+        {"name":"title","label":"Title","type":"string","required":true,"expression":true,
+         "default":"Approval requested","description":"Title and description use the first input item."},
+        {"name":"description","label":"Description","type":"text","expression":true,
+         "placeholder":"What should the reviewer check?",
+         "description":"The Review in Wormation button opens this run in Approvals. Connect an Approval node next."}
+    ]})
 }
 
 pub(super) fn webhook() -> Value {
@@ -116,7 +128,6 @@ pub(super) fn fields() -> Value {
     let message = json!({"resource":["message"]});
     let edit = json!({"resource":["channel"],"channelOperation":["create","update"]});
     let update = json!({"resource":["channel"],"channelOperation":["update"]});
-    let wait = json!({"resource":["message"],"operation":["wait"]});
     let mut fields = vec![
         select(
             "resource",
@@ -133,7 +144,6 @@ pub(super) fn fields() -> Value {
             "Operation",
             &[
                 ("send", "Send"),
-                ("wait", "Send and Wait for Response"),
                 ("get", "Get"),
                 ("list", "Get Many"),
                 ("react", "React with Emoji"),
@@ -180,10 +190,6 @@ pub(super) fn fields() -> Value {
             ],
             member,
         ),
-        json!({"name":"legacySend","label":"Legacy send (v1)","type":"boolean","default":false}),
-        json!({"name":"channel","label":"Channel","type":"string","expression":true,"showIf":{"legacySend":["true"]}}),
-        json!({"name":"body","label":"JSON payload","type":"code","expression":true,"default":"{}","showIf":{"legacySend":["true"]}}),
-        json!({"name":"query","label":"Query parameters","type":"keyValue","templateKeyValues":true,"expression":true,"showIf":{"legacySend":["true"]}}),
         select(
             "channelType",
             "Channel type",
@@ -193,12 +199,6 @@ pub(super) fn fields() -> Value {
                 ("category", "Category"),
             ],
             json!({"resource":["channel"],"channelOperation":["create"]}),
-        ),
-        select(
-            "mode",
-            "Response",
-            &[("choice", "Choice"), ("text", "Text")],
-            wait.clone(),
         ),
         select(
             "timeoutMode",
@@ -223,23 +223,23 @@ pub(super) fn fields() -> Value {
         (
             "channelId",
             "Channel ID",
-            json!({"discordAction":["message.send","message.wait","message.get","message.list","message.react","message.delete","message.edit","message.pin","message.unpin","message.removeReaction","message.reactions","message.publish","message.poll","channel.get","channel.update","channel.delete","channel.setPermission","channel.deletePermission"]}),
+            json!({"resourceAction":["message.send","message.get","message.list","message.react","message.delete","message.edit","message.pin","message.unpin","message.removeReaction","message.reactions","message.publish","message.poll","channel.get","channel.update","channel.delete","channel.setPermission","channel.deletePermission"]}),
         ),
         (
             "serverId",
             "Server ID",
-            json!({"discordAction":["channel.list","channel.create","member.list","member.kick","member.ban","member.unban","member.timeout","member.addRole","member.removeRole","member.get","member.search","member.nickname"]}),
+            json!({"resourceAction":["channel.list","channel.create","member.list","member.kick","member.ban","member.unban","member.timeout","member.addRole","member.removeRole","member.get","member.search","member.nickname"]}),
         ),
         ("name", "Name", edit.clone()),
         (
             "parentId",
             "Parent category ID",
-            json!({"discordAction":["channel.create","channel.update"],"channelType":["voice","text"]}),
+            json!({"resourceAction":["channel.create","channel.update"],"channelType":["voice","text"]}),
         ),
         (
             "topic",
             "Topic",
-            json!({"discordAction":["channel.create","channel.update"],"channelType":["text"]}),
+            json!({"resourceAction":["channel.create","channel.update"],"channelType":["text"]}),
         ),
         (
             "messageId",
@@ -259,13 +259,12 @@ pub(super) fn fields() -> Value {
         (
             "content",
             "Content or prompt",
-            json!({"resource":["message"],"operation":["send","wait","edit","dm","poll"]}),
+            json!({"resource":["message"],"operation":["send","edit","dm","poll"]}),
         ),
-        ("responderId", "Responder ID", wait.clone()),
         (
             "userId",
             "User ID",
-            json!({"discordAction":["member.kick","member.ban","member.unban","member.timeout","member.addRole","member.removeRole","member.get","member.nickname","message.dm"]}),
+            json!({"resourceAction":["member.kick","member.ban","member.unban","member.timeout","member.addRole","member.removeRole","member.get","member.nickname","message.dm"]}),
         ),
         (
             "roleId",
@@ -280,7 +279,7 @@ pub(super) fn fields() -> Value {
         (
             "after",
             "After user ID",
-            json!({"discordAction":["member.list","message.reactions"]}),
+            json!({"resourceAction":["member.list","message.reactions"]}),
         ),
         ("reason", "Audit reason", json!({})),
     ] {
@@ -291,9 +290,8 @@ pub(super) fn fields() -> Value {
             "limit",
             "Page size (1–100)",
             25,
-            json!({"discordAction":["message.list","member.list","message.reactions","member.search"]}),
+            json!({"resourceAction":["message.list","member.list","message.reactions","member.search"]}),
         ),
-        ("minutes", "Response timeout (minutes)", 1440, wait),
         (
             "seconds",
             "Duration (seconds)",
@@ -350,24 +348,6 @@ pub(super) fn fields() -> Value {
             "Allow multiple answers",
             "boolean",
             poll.clone(),
-        ),
-        (
-            "yesLabel",
-            "Yes button label",
-            "string",
-            json!({"resource":["message"],"operation":["wait"],"mode":["choice"]}),
-        ),
-        (
-            "noLabel",
-            "No button label",
-            "string",
-            json!({"resource":["message"],"operation":["wait"],"mode":["choice"]}),
-        ),
-        (
-            "openLabel",
-            "Response button label",
-            "string",
-            json!({"resource":["message"],"operation":["wait"],"mode":["text"]}),
         ),
         (
             "guildId",
@@ -472,15 +452,9 @@ pub(super) fn fields() -> Value {
                 "Use Discord API field names, e.g. {\"name\":\"Support\"}. Manage Roles is required for role and permission changes. Manage Channels is required for channel changes."
             );
         }
-        if !matches!(
-            field["name"].as_str(),
-            Some("baseUrl" | "legacySend" | "body" | "query" | "channel")
-        ) {
-            field["showIf"]["legacySend"] = json!(["false"]);
-        }
         if field["expression"] != true {
             field["runtimeExpression"] = json!(false);
         }
     }
-    json!({"signedResponse":true,"fields":fields})
+    json!({"fields":fields})
 }

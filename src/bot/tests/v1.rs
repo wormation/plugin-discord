@@ -35,7 +35,7 @@ fn schema_matches_every_operation() {
             count += 1;
         }
     }
-    assert_eq!(count, 62);
+    assert_eq!(count, 61);
 }
 
 #[test]

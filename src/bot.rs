@@ -1,55 +1,24 @@
 use super::message::{self, Input};
-use super::{BASE, NodeResult, Outcome, Source, host, output, valid_id};
+use super::{BASE, Outcome, Source, host, output, valid_id};
 use chrono::Duration;
 use http::Method;
 use serde_json::{Value, json};
 use url::Url;
+pub(super) mod approval_link;
 pub(super) mod resources;
 const INVALID: &str = "malformed Discord response";
 
 // Validate static fields once before any writes. Per-item expressions are
 // evaluated only for the selected operation, with the original input index.
-pub fn validate(cfg: &Value, total: u32) -> Result<bool, String> {
+pub fn validate(cfg: &Value, total: u32) -> Result<(), String> {
+    if cfg["legacySend"] == true {
+        return Err("Replace Legacy send with Message → Send".into());
+    }
     let r = build(cfg, None)?;
     if r.resource == "message" && r.op == "dm" && total > 8 {
         return Err("Direct messages require two HTTP calls each; use at most eight inputs".into());
     }
-    if r.wait.is_some() && total != 1 {
-        return Err("Discord wait requires exactly one input".into());
-    }
-    Ok(r.wait.is_some())
-}
-
-fn prompt(mut r: Request) -> Result<host::HttpRequest, String> {
-    let modal = r.wait.ok_or("expected Discord wait")?;
-    let button = |action: &str, label: &str| json!({"type":2,"style":1,"label":label,"custom_id":{"$response":action}});
-    let buttons = if modal {
-        vec![button("open", &r.labels[0])]
-    } else {
-        vec![button("yes", &r.labels[0]), button("no", &r.labels[1])]
-    };
-    r.body["components"] = json!([{"type":1,"components":buttons}]);
-    Ok(super::request(r.url.as_str(), r.body))
-}
-
-pub fn wait(cfg: &Value, source: Source) -> Result<NodeResult, String> {
-    let req = prompt(build(cfg, Some(&source))?)?;
-    let reply = host::http_fetch(&req).map_err(|e| format!("Discord wait: {e}"))?;
-    if reply.status != 200 {
-        return Err(INVALID.into());
-    }
-    let data: Value = serde_json::from_slice(&reply.body).map_err(|_| INVALID)?;
-    if let Some(time) = data["until"].as_str() {
-        chrono::DateTime::parse_from_rfc3339(time).map_err(|_| INVALID)?;
-        return Ok(NodeResult::Suspend(time.into()));
-    }
-    if !data["item"].is_object() {
-        return Err(INVALID.into());
-    }
-    Ok(NodeResult::Output(vec![output(
-        data["item"].to_string(),
-        source,
-    )]))
+    Ok(())
 }
 
 fn operation(resource: &str) -> Result<(&'static str, &'static str), String> {
@@ -127,14 +96,11 @@ struct Request {
     reason: String,
     ids: Value,
     limit: usize,
-    wait: Option<bool>,
-    labels: [String; 2],
     files: message::Files,
 }
 
 fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
     let input = Input { cfg, source };
-    let mut labels = ["Yes".into(), "No".into()];
     let mut files = Vec::new();
     let setting = |key: &str, default: &str| {
         cfg.get(key).map_or_else(
@@ -191,7 +157,6 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
     };
     let mut body = json!({});
     let mut limit = 0;
-    let mut wait = None;
     let mut audit = false;
     let (method, path) = match resource.as_str() {
         "channel" if matches!(op.as_str(), "setPermission" | "deletePermission") => {
@@ -289,28 +254,9 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
         "message" => {
             let mut path = format!("channels/{}/messages", target("channelId")?);
             let method = match op.as_str() {
-                "send" | "wait" | "poll" => {
+                "send" | "poll" => {
                     body = input.payload(&op)?;
-                    if op == "wait" {
-                        target("responderId")?;
-                        let modal = match setting("mode", "choice")?.as_str() {
-                            "choice" => false,
-                            "text" => true,
-                            _ => return Err("invalid response mode".into()),
-                        };
-                        number("minutes", 1440, 1, 10080)?;
-                        labels[0] = text(if modal { "openLabel" } else { "yesLabel" }, 80, false)?;
-                        if labels[0].is_empty() {
-                            labels[0] = if modal { "Respond" } else { "Yes" }.into();
-                        }
-                        if !modal {
-                            let no = text("noLabel", 80, false)?;
-                            if !no.is_empty() {
-                                labels[1] = no;
-                            }
-                        }
-                        wait = Some(modal);
-                    } else if op == "send" {
+                    if op == "send" {
                         files = input.files()?;
                         let reply = id("replyId", false)?;
                         if !reply.is_empty() {
@@ -492,8 +438,6 @@ fn build(cfg: &Value, source: Option<&Source>) -> Result<Request, String> {
         reason,
         ids,
         limit,
-        wait,
-        labels,
         files,
     })
 }
@@ -576,9 +520,6 @@ impl Request {
 }
 
 fn dispatch(r: &Request) -> Result<Value, String> {
-    if r.wait.is_some() {
-        return Err("Discord wait requires host-managed signed interactions".into());
-    }
     let mut req = message::request(r.url.as_str(), r.body.clone(), r.files.clone())?;
     req.method = r.method.to_string();
     if !r.reason.is_empty() {
@@ -748,23 +689,14 @@ mod tests {
     }
 
     #[test]
-    fn wait_has_only_unbound_actions() {
-        for (mode, actions) in [("choice", vec!["yes", "no"]), ("text", vec!["open"])] {
-            let cfg = json!({"operation":"wait","channelId":"2","responderId":"4","mode":mode,"content":"Answer?"});
-            assert!(validate(&cfg, 2).is_err());
-            let req = prompt(build(&cfg, None).unwrap()).unwrap();
-            let body: Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
-            assert_eq!(
-                body["allowed_mentions"],
-                json!({"parse":[],"replied_user":false})
-            );
-            assert!(body.get("nonce").is_none());
-            let buttons = body["components"][0]["components"].as_array().unwrap();
-            assert_eq!(buttons.len(), actions.len());
-            for (button, action) in buttons.iter().zip(actions) {
-                assert_eq!(button["custom_id"], json!({"$response":action}));
-            }
-        }
+    fn retired_operations_never_fall_back_to_sending() {
+        let mut cfg =
+            json!({"operation":"wait","channelId":"2","responderId":"4","content":"Answer?"});
+        assert!(validate(&cfg, 1).is_err());
+        cfg["operation"] = json!("send");
+        assert!(validate(&cfg, 1).is_ok());
+        cfg["legacySend"] = json!(true);
+        assert!(validate(&cfg, 1).is_err());
     }
 
     #[test]

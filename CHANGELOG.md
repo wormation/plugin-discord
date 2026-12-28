@@ -1,5 +1,20 @@
 # Discord for Wormation
 
+## 3.1.0
+
+Added **Discord Approval Link**. Send one review button per batch using the
+existing bot, then pass the original items to the built-in Approval node.
+Surrounding whitespace is ignored when pasting a channel ID into this node.
+Requires Wormation 0.73.0+ with `execution-metadata` support and
+the public Admin UI origin configured on every worker.
+
+**Breaking:** Removed Discord Approval Request, its credential, signed bot
+waits and Legacy send. Finish or cancel affected runs before upgrading.
+Replace pinned actions in a draft and select new credentials. Use Message →
+Send or Discord Webhook to send a link to the built-in Approvals inbox.
+Bot operations, webhook receipts, list splitting and the Gateway bridge remain
+available.
+
 ## 2.0.0
 
 **Breaking:** Discord bot lists, member searches and reacting users now emit

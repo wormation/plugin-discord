@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use wormation_plugin_sdk::guest_v3::{self as api, *};
 
 mod bot;
-mod legacy;
 mod message;
 mod schema;
 mod webhook;
@@ -10,8 +9,7 @@ mod webhook;
 const BASE: &str = "https://discord.com";
 const BOT: &str = "discord.bot";
 const WEBHOOK: &str = "discord.webhook";
-const APPROVAL: &str = "discord.approval";
-const MESSAGE: &str = "Please review this workflow request.";
+const APPROVAL_LINK: &str = "discord.approval_link";
 struct Discord;
 
 impl api::exports::wormation::node::node::Guest for Discord {
@@ -35,7 +33,7 @@ impl api::exports::wormation::node::node::Guest for Discord {
             descriptor(
                 BOT,
                 "Discord",
-                "Send notifications, manage Discord servers and conversations, or wait for a response.",
+                "Send notifications and manage Discord servers and conversations.",
                 vec![Expressions, Clock, Http],
                 schema::fields(),
             ),
@@ -47,15 +45,11 @@ impl api::exports::wormation::node::node::Guest for Discord {
                 schema::webhook(),
             ),
             descriptor(
-                APPROVAL,
-                "Discord Approval Request",
-                "Send Approve and Reject buttons for an Approval in this run.",
-                vec![Expressions, Approval],
-                json!({"fields":[
-                    {"name":"channelId","label":"Channel ID","type":"string","required":true,"runtimeExpression":false},
-                    {"name":"approvalNodeId","label":"Approval node ID","type":"string","required":true,"runtimeExpression":false},
-                    {"name":"message","label":"Message","type":"text","default":MESSAGE,"expression":true}
-                ]}),
+                APPROVAL_LINK,
+                "Discord Approval Link",
+                "Post one review link for the batch and forward the original items. Connect Approval next to collect the decision.",
+                vec![Expressions, Batch, Http],
+                schema::approval_link(),
             ),
         ]
     }
@@ -85,10 +79,9 @@ impl api::exports::wormation::node::node::Guest for Discord {
         let (offset, total) = ctx
             .batch
             .map_or((0, items.len() as u32), |b| (b.offset, b.total));
-        let legacy = cfg["legacySend"] == true;
-        let split = kind == BOT && !legacy && split_results(&cfg)?;
-        if kind == BOT && !legacy && bot::validate(&cfg, total).map_err(NodeError::Config)? {
-            return bot::wait(&cfg, source(0)).map_err(NodeError::Execution);
+        let split = kind == BOT && split_results(&cfg)?;
+        if kind == BOT {
+            bot::validate(&cfg, total).map_err(NodeError::Config)?;
         }
         if kind == BOT && total > 16 {
             return Err(NodeError::Config(
@@ -98,37 +91,26 @@ impl api::exports::wormation::node::node::Guest for Discord {
         if ctx.resumed {
             return Err(NodeError::Execution("Unexpected Discord resumption".into()));
         }
-        if kind == APPROVAL && !items.is_empty() {
-            let target = cfg["approvalNodeId"].as_str().unwrap_or_default();
-            if target.trim().is_empty()
-                || target.len() > 512
-                || target.contains("{{")
-                || !valid_id(cfg["channelId"].as_str().unwrap_or_default())
-            {
-                return Err(NodeError::Config(
-                    "Select a fixed channel and Approval node".into(),
-                ));
+        if kind == APPROVAL_LINK {
+            // Approval covers the whole batch. Only the first window sends.
+            if offset == 0 && !items.is_empty() {
+                bot::approval_link::send(&cfg, &ctx.run_id)?;
             }
-            let message = if cfg["message"].is_string() {
-                legacy::text(&render("message", &source(0)).map_err(NodeError::Execution)?)
-            } else {
-                MESSAGE.into()
-            };
-            host::notify_approval(
-                &approval(&message)
-                    .map_err(NodeError::Execution)?
-                    .to_string(),
-            )
-            .map_err(NodeError::Execution)?;
+            return Ok(NodeResult::Output(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| output(item.to_string(), source(offset + i as u32)))
+                    .collect(),
+            ));
         }
         let mut rows = Vec::new();
-        // The bot receives all inputs in one invocation. Only the webhook is
-        // windowed; it emits one bounded ID receipt per input (at most 1,024).
+        // The bot receives all inputs in one invocation. The webhook emits
+        // one bounded ID receipt per input across windows (at most 1,024).
         let mut budget = bot::SplitBudget::default();
-        for (i, item) in items.into_iter().enumerate() {
+        for i in 0..items.len() {
             let origin = source(offset + i as u32);
             let result = match kind.as_str() {
-                BOT if legacy => legacy::execute(&cfg, &origin),
                 BOT => match bot::execute(&cfg, &origin) {
                     Ok(page) if split => {
                         bot::split(&cfg, page, origin, &mut budget, &mut rows)
@@ -138,7 +120,6 @@ impl api::exports::wormation::node::node::Guest for Discord {
                     result => result.map(|value| value.to_string()),
                 },
                 WEBHOOK => webhook::send(&cfg, &origin),
-                APPROVAL => Ok(item.to_string()),
                 _ => return Err(NodeError::Config("Unknown Discord kind".into())),
             };
             match result {
@@ -203,27 +184,6 @@ fn request(url: &str, body: Value) -> host::HttpRequest {
         timeout_ms: 30000,
         max_response_bytes: 2 * 1024 * 1024,
     }
-}
-fn approval(message: &str) -> Result<Value, String> {
-    if message.trim().is_empty() || message.encode_utf16().count() > 2000 {
-        return Err("enter a Discord message of 1–2000 characters".into());
-    }
-    Ok(json!({"content":message,"allowed_mentions":{"parse":[]},
-    "components":[{"type":1,"components":[
-        {"type":2,"style":3,"label":"Approve","custom_id":{"$approval":"approve"}},
-        {"type":2,"style":4,"label":"Reject","custom_id":{"$approval":"reject"}}
-    ]}]}))
-}
-
-#[test]
-fn approval_uses_host_actions_and_utf16_limit() {
-    let value = approval(&"📝".repeat(1000)).unwrap();
-    assert_eq!(value["allowed_mentions"], json!({"parse":[]}));
-    let buttons = &value["components"][0]["components"];
-    assert_eq!(buttons[0]["custom_id"], json!({"$approval":"approve"}));
-    assert_eq!(buttons[1]["custom_id"], json!({"$approval":"reject"}));
-    assert!(approval(&"📝".repeat(1001)).is_err());
-    assert!(approval("  ").is_err());
 }
 
 #[test]
