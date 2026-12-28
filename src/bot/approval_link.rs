@@ -1,9 +1,9 @@
 use super::{BASE, Input, Method, Request, Url, dispatch, json, valid_id};
-use crate::{NodeError, Value, source};
+use crate::{ExecutionMetadata, NodeError, Value, execution_metadata, source};
 
-fn review_url(metadata: &Value, run_id: &str) -> Result<Url, String> {
+fn review_url(metadata: &ExecutionMetadata, run_id: &str) -> Result<Url, String> {
     let invalid = "Configure WORMATION_PUBLIC_BASE_URL with the Admin UI origin on all workers";
-    let base = metadata["adminUiUrl"].as_str().ok_or(invalid)?;
+    let base = metadata.admin_ui_url.as_deref().ok_or(invalid)?;
     let mut url = Url::parse(base).map_err(|_| invalid)?;
     if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != base {
         return Err(invalid.into());
@@ -19,7 +19,7 @@ fn review_url(metadata: &Value, run_id: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn request(cfg: &Value, metadata: &Value, run_id: &str) -> Result<Request, String> {
+fn request(cfg: &Value, metadata: &ExecutionMetadata, run_id: &str) -> Result<Request, String> {
     let channel = cfg["channelId"]
         .as_str()
         .map(str::trim)
@@ -67,8 +67,7 @@ fn request(cfg: &Value, metadata: &Value, run_id: &str) -> Result<Request, Strin
 }
 
 pub(crate) fn send(cfg: &Value, run_id: &str) -> Result<(), NodeError> {
-    // Same render contract as SDK 0.11's execution_metadata on our published SDK pin.
-    let metadata = crate::render("$execution", &source(0)).map_err(NodeError::Execution)?;
+    let metadata = execution_metadata(&source(0)).map_err(NodeError::Execution)?;
     let request = request(cfg, &metadata, run_id).map_err(NodeError::Config)?;
     dispatch(&request).map_err(|e| {
         NodeError::Execution(format!(
@@ -82,8 +81,12 @@ pub(crate) fn send(cfg: &Value, run_id: &str) -> Result<(), NodeError> {
 mod tests {
     use super::*;
 
-    fn metadata() -> Value {
-        json!({"adminUiUrl":"http://localhost:5173", "manual":true, "timezone":"UTC"})
+    fn metadata() -> ExecutionMetadata {
+        ExecutionMetadata {
+            admin_ui_url: Some("http://localhost:5173".into()),
+            manual: true,
+            timezone: "UTC".into(),
+        }
     }
 
     #[test]
@@ -105,9 +108,15 @@ mod tests {
             }])
         );
         assert_eq!(
-            review_url(&json!({"adminUiUrl":"https://example.org"}), "a&b")
-                .unwrap()
-                .as_str(),
+            review_url(
+                &ExecutionMetadata {
+                    admin_ui_url: Some("https://example.org".into()),
+                    ..metadata()
+                },
+                "a&b"
+            )
+            .unwrap()
+            .as_str(),
             "https://example.org/approvals?run=a%26b"
         );
     }
@@ -133,9 +142,27 @@ mod tests {
             "https://example.org/#path",
             "https://example.org/{{ $json.data }}",
         ] {
-            assert!(review_url(&json!({"adminUiUrl":base}), "run").is_err());
+            assert!(
+                review_url(
+                    &ExecutionMetadata {
+                        admin_ui_url: Some(base.into()),
+                        ..metadata()
+                    },
+                    "run"
+                )
+                .is_err()
+            );
         }
-        assert!(review_url(&json!({"adminUiUrl":null}), "run").is_err());
+        assert!(
+            review_url(
+                &ExecutionMetadata {
+                    admin_ui_url: None,
+                    ..metadata()
+                },
+                "run"
+            )
+            .is_err()
+        );
         assert!(review_url(&metadata(), "").is_err());
         assert!(review_url(&metadata(), &"a".repeat(512)).is_err());
         for (field, value) in [

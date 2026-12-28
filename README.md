@@ -1,8 +1,7 @@
 # Discord for Wormation
 
 Install the `discord` v3.1.0 tenant package on Wormation 0.73.0+ with protocol 0.3
-active, `execution-metadata` support, credential header prefixes and
-`resourceAction` form conditions.
+active. This release uses SDK 0.11.0 to read execution metadata.
 Upgrade the Admin UI, server and workers together. Verify the release checksum
 and installation policy, approve `discord.com`, then approve just the bot
 or webhook credential types your flows need.
